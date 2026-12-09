@@ -703,12 +703,12 @@ private:
     // The high-voltage warning (GitHub #327) on the latest reading, also under HOLD: a change redraws.
     dmm::VoltageWarningState meterWarning_;
     bool lastMeterWarning_ = false;
+    bool lastMeterContinuity_ = false; // The continuity flash shown (Preferences::continuityFlash).
 #if defined(__arm__) && OPENOSC_BOARD == 703
     dmm::DiodeTones diodeTones_;
     uint32_t diodeHoldAt_ = 0;
     bool diodeHoldQueued_ = false;
 #endif
-    bool lastMeterContinuity_ = false; // The continuity flash shown (Preferences::continuityFlash).
     dmm::Function meterSelecting() const;
     char lastMeterHoldWord_[16] = ""; // The hold mode's state pill word as last shown.
     const char *saveProblem_ = nullptr, *saveWarned_ = nullptr; // store(): the power-off save's volume, its notice.
