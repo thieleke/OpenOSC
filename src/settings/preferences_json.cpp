@@ -24,15 +24,8 @@ constexpr const char *batteryDisplays[] = {"icon","volts","percent"};
 constexpr const char *usbControllers[] = {"disabled","enabled","auto"};
 static_assert(sizeof usbControllers / sizeof *usbControllers == Preferences::UsbControllerCount);
 // companion.wifi_mode (Preferences::companionWifiMode()): the protocol::Mode index {Off, Station,
-// AccessPoint}. Off is no longer offered (the Power row turns the module off), but older files may still
-// hold it: read as Station. Absent in older files: the default (Off).
+// AccessPoint}; absent in older files: off.
 constexpr const char *companionWifiModes[] = {"off","station","access_point"};
-constexpr unsigned CompanionWifiModeCount = 3;
-constexpr uint8_t CompanionStationMode = 1, CompanionAccessPointMode = 2; // protocol::Mode.
-// The stored value for a Wi-Fi mode this firmware offers (Station or AccessPoint only).
-constexpr const char *companionWifiModeName(uint8_t mode) {
-    return mode == CompanionStationMode ? companionWifiModes[1] : companionWifiModes[2];
-}
 template<class T> bool number(JsonObjectConst object, const char *key, T &value) {
     if (!object.containsKey(key))
         return true;
@@ -124,6 +117,10 @@ bool PreferencesJson::parse(const char *input, size_t bytes, Preferences &output
         while (index < IdleSettings::WakeCount && std::strcmp(name, IdleSettings::WakeKeys[index])) ++index;
         candidate.idle.wake = index < IdleSettings::WakeCount ? IdleSettings::Wake(index) : IdleSettings::Wake::Off;
     }
+    // utc_offset_minutes (Settings > Wireless Module > Time zone): absent in older files, not a whole number
+    // or not one of the time zones' offsets (a hand-edited file): UTC. Never a reason to refuse the file.
+    if (root["utc_offset_minutes"].is<long>())
+        candidate.utcOffsetQuarters = companion::TimeZone::fromMinutes(root["utc_offset_minutes"].as<long>());
     if (root.containsKey("hold_ms")) {
         if (!root["hold_ms"].is<unsigned>()) return false;
         const unsigned ms = root["hold_ms"].as<unsigned>();
@@ -156,8 +153,7 @@ bool PreferencesJson::parse(const char *input, size_t bytes, Preferences &output
     }
     // companion: Wireless Module retention (power, Wi-Fi mode, whether one is fitted). Absent in older
     // files, or a value this firmware does not know: power off, mode off, none fitted. Never a reason to
-    // refuse the file. An older file's "off" mode reads as Station: the module is now only on or off, and
-    // an off mode meant no saved network rather than a choice.
+    // refuse the file.
     if (root.containsKey("companion")) {
         const auto companion = root["companion"].as<JsonObjectConst>();
         if (companion["power"].is<bool>()) candidate.setCompanionPower(companion["power"].as<bool>());
@@ -165,11 +161,8 @@ bool PreferencesJson::parse(const char *input, size_t bytes, Preferences &output
         if (companion["wifi_mode"].is<const char *>()) {
             const char *name = companion["wifi_mode"].as<const char *>();
             unsigned index = 0;
-            while (index < CompanionWifiModeCount && std::strcmp(name, companionWifiModes[index])) ++index;
-            if (index < CompanionWifiModeCount) {
-                if (!index) index = CompanionStationMode; // "off": read it as Station.
-                candidate.setCompanionWifiMode(uint8_t(index));
-            }
+            while (index < 3 && std::strcmp(name, companionWifiModes[index])) ++index;
+            if (index < 3) candidate.setCompanionWifiMode(uint8_t(index)); // Unknown: off.
         }
     }
     const auto timing = root["scope"].as<JsonObjectConst>();
@@ -310,6 +303,7 @@ size_t PreferencesJson::encode(const Preferences &values, char *output, size_t c
     // Both off: as older files. Written beside the Scope's key (which older files read as both screens).
     if (values.scopeAdjustmentPopups || values.meterAdjustmentPopups)
         document["display"]["dmm_adjustment_popups"] = values.meterAdjustmentPopups;
+    if (values.utcOffsetQuarters) document["utc_offset_minutes"] = companion::TimeZone::minutes(values.utcOffsetQuarters); // UTC: as older files.
     document["hold_ms"] = values.holdMs();
     document["display"]["battery"] = batteryDisplays[values.batteryDisplay];
     document["power"]["battery_gain_permille"] = int(values.batteryGainPermille);
@@ -317,12 +311,11 @@ size_t PreferencesJson::encode(const Preferences &values, char *output, size_t c
     if (values.idle.wake != IdleSettings::Wake::Off) document["power"]["wake"] = IdleSettings::WakeKeys[unsigned(values.idle.wake)];
     document["usb"]["controller"] = usbControllers[values.usbController];
     // companion: Wireless Module retention. Written only when it differs from the defaults (power off,
-    // mode off, none fitted), so default settings and older files stay unchanged. The mode written is
-    // Station or AccessPoint only: a stored Off is migrated away on the next save.
+    // mode off, none fitted), so default settings and older files stay unchanged.
     if (values.companionState) {
         auto companion = document.createNestedObject("companion");
         if (values.companionPower()) companion["power"] = true;
-        if (values.companionWifiMode()) companion["wifi_mode"] = companionWifiModeName(values.companionWifiMode());
+        if (values.companionWifiMode()) companion["wifi_mode"] = companionWifiModes[values.companionWifiMode()];
         if (values.companionInstalled()) companion["installed"] = true;
     }
     document["scope"]["timebase_ns"] = values.timebaseNs;
