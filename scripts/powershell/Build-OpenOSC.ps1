@@ -3,7 +3,7 @@
     Build the OpenOSC Recovery and firmware images (pio run) and list the files to install.
 
 .DESCRIPTION
-    Builds the PlatformIO environments for the devices and images asked for (all four by default):
+    Builds the PlatformIO environments for the devices and images asked for (ZT706S firmware by default):
       ZT703S  recovery         -> .pio\build\recovery\OpenOSC-Recovery-ZT703S.ZTK
               firmware         -> .pio\build\firmware\OpenOSC-Firmware-ZT703S.OSC
       ZT706S  zt706s_recovery  -> .pio\build\zt706s_recovery\OpenOSC-Recovery-ZT706S.ZTK
@@ -13,15 +13,16 @@
     -Language builds English plus one other language (as the release's localized packages), into
     .pio\build-<code> so the all-language build in .pio\build is left as it is.
 
-    -Release runs python scripts/build_firmware.py instead: every release asset (both models, all
-    localized packages, the ESP32-C3 companion) in build\releases\v<VERSION>\ with SHA256SUMS. It also
-    builds the ESP32-C3 companion, whose first build downloads the Espressif platform.
+    -Release runs python scripts/build_firmware.py instead: the release assets (-Board's boards only, by
+    default zt706s) with all localized packages and the ESP32-C3 companion in build\releases\v<VERSION>\
+    with SHA256SUMS. It also builds the ESP32-C3 companion, whose first build downloads the Espressif
+    platform.
 
 .PARAMETER Device
-    ZT703S, ZT706S or All (default).
+    ZT706S (default), ZT703S or All.
 
 .PARAMETER Image
-    Recovery, Firmware or All (default).
+    Firmware (default), Recovery or All.
 
 .PARAMETER Language
     A language code from locales\languages.json other than en (de, zh-CN, ru, es, uk, fr): English plus it.
@@ -33,7 +34,8 @@
     Parallel compile jobs (pio run -j); default: PlatformIO's (the number of CPUs).
 
 .PARAMETER Release
-    Stage all release assets with scripts/build_firmware.py.
+    Stage all release assets with scripts/build_firmware.py. -Board selects the STM32 board(s) of the
+    release images (default: zt706s only); repeat it for more.
 
 .PARAMETER ReleaseDir
     With -Release: stage here instead of build\releases\v<VERSION>.
@@ -42,20 +44,21 @@
     .\scripts\powershell\Build-OpenOSC.ps1
 
 .EXAMPLE
-    .\scripts\powershell\Build-OpenOSC.ps1 -Device ZT703S -Image Firmware
+    .\scripts\powershell\Build-OpenOSC.ps1
 
 .EXAMPLE
-    .\scripts\powershell\Build-OpenOSC.ps1 -Device ZT706S -Language de -Clean
+    .\scripts\powershell\Build-OpenOSC.ps1 -Release -Language de -Clean
 #>
 [CmdletBinding(DefaultParameterSetName = 'Build')]
 param(
-    [Parameter(ParameterSetName = 'Build')][ValidateSet('ZT703S', 'ZT706S', 'All')][string]$Device = 'All',
-    [Parameter(ParameterSetName = 'Build')][ValidateSet('Recovery', 'Firmware', 'All')][string]$Image = 'All',
+    [Parameter(ParameterSetName = 'Build')][ValidateSet('ZT703S', 'ZT706S', 'All')][string]$Device = 'ZT706S',
+    [Parameter(ParameterSetName = 'Build')][ValidateSet('Recovery', 'Firmware', 'All')][string]$Image = 'Firmware',
     [Parameter(ParameterSetName = 'Build')][string]$Language,
     [Parameter(ParameterSetName = 'Build')][switch]$Clean,
     [Parameter(ParameterSetName = 'Build')][ValidateRange(1, 256)][int]$Jobs,
     [Parameter(ParameterSetName = 'Release', Mandatory)][switch]$Release,
-    [Parameter(ParameterSetName = 'Release')][string]$ReleaseDir
+    [Parameter(ParameterSetName = 'Release')][string]$ReleaseDir,
+    [Parameter(ParameterSetName = 'Release')][ValidateSet('zt703s', 'zt706s')][string[]]$Board = @('zt706s')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -68,6 +71,7 @@ if (-not $pio) { throw 'PlatformIO was not found. Run scripts\powershell\Test-Op
 
 if ($Release) {
     $arguments = @('scripts/build_firmware.py')
+    foreach ($board in $Board) { $arguments += @('--board', $board) }
     if ($ReleaseDir) { $arguments += @('--release-dir', $ReleaseDir) }
     $step = Invoke-OpenOSCStep -Name "Release assets for v$version (build_firmware.py)" -Action { Invoke-OpenOSCPython -Arguments $arguments }
     $ok = Write-OpenOSCSummary -Results @($step) -Title 'Release'

@@ -177,7 +177,7 @@ class ReleaseStaging(unittest.TestCase):
             })
 
     def test_full_release_stages_both_wireless_module_archives(self):
-        def instrument(version, staged):
+        def instrument(version, staged, boards):
             (staged / f"OpenOSC-Firmware-ZT703S-v{version}.OSC").write_bytes(b"firmware")
 
         with TemporaryDirectory() as directory, patch.object(fw, "build_stm32", side_effect=instrument):
