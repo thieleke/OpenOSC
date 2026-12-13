@@ -75,8 +75,11 @@ if image_kind == "application":
     env.BuildSources(env.subst("$BUILD_DIR/generated_fonts"), str(fonts), src_filter=["+<*.c>"])
     env.Append(CPPPATH=[str(cmsis_dsp.INCLUDE)], CPPDEFINES=cmsis_dsp.DEFINES)
     dsp_root = root / "vendor/cmsis_dsp/Source"
+    # The filter's names relative to cmsis_dsp's own (resolved) root: $PROJECT_DIR is not resolved, so
+    # through a junction or symlink (C:\dev -> H:\dev) the two spell the same folder differently.
+    dsp_sources = cmsis_dsp.ROOT / "vendor/cmsis_dsp/Source"
     env.BuildSources(env.subst("$BUILD_DIR/vendor/cmsis_dsp"), str(dsp_root),
-                     src_filter=["-<*>"] + [f"+<{p.relative_to(dsp_root).as_posix()}>" for p in cmsis_dsp.SOURCES])
+                     src_filter=["-<*>"] + [f"+<{p.relative_to(dsp_sources).as_posix()}>" for p in cmsis_dsp.SOURCES])
     zlib_root = root / "vendor/zlib/src"
     env.Append(CPPPATH=[str(zlib_root)], CPPDEFINES=["Z_SOLO", "NO_GZIP"])
     env.BuildSources(env.subst("$BUILD_DIR/vendor/zlib"), str(zlib_root))

@@ -49,6 +49,9 @@ pio run
 This builds Recovery and the firmware for both devices. See [Building](README.md#building) for the
 output files. To build one device only, run `pio run -e recovery -e firmware` (ZT703S).
 
+On Windows, [Building on Windows](docs/BUILDING_WINDOWS.md) covers the setup, the PowerShell helper
+scripts in `scripts/powershell/` and the local equivalent of the CI run.
+
 The board definitions live in `config/boards/*.json`. After changing one, regenerate the derived
 files:
 

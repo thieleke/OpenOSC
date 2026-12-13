@@ -72,6 +72,7 @@ STM32_BUILDS = (
     ("zt703s", "recovery", "firmware"),
     ("zt706s", "zt706s_recovery", "zt706s_firmware"),
 )
+STM32_BOARD_IDS = tuple(board_id for board_id, _, _ in STM32_BUILDS)
 
 
 def download_panel(output, tag=None):
@@ -193,21 +194,22 @@ def zip_file(archive, name, data):
     archive.writestr(ZipInfo(name), data, compress_type=ZIP_DEFLATED)
 
 
-def build_stm32(version, staged):
+def build_stm32(version, staged, boards=STM32_BOARD_IDS):
     # Reuse objects between languages while keeping release builds out of the normal .pio/build.
     with TemporaryDirectory(prefix="stm32-release-", dir=ROOT / "build") as directory, \
          ZipFile(staged / f"OpenOSC-Localized-Firmware-v{version}.zip", "w") as translations:
         build = Path(directory)
+        builds = [build for build in STM32_BUILDS if build[0] in boards]
         for locale in i18n.load():
             english_only = locale.code == "en"
-            environments = [env for _, recovery, firmware in STM32_BUILDS
+            environments = [env for _, recovery, firmware in builds
                             for env in ((recovery, firmware) if english_only else (firmware,))]
             command = ["pio", "run"] + [arg for env in environments for arg in ("-e", env)]
             environment = {**os.environ, "PLATFORMIO_BUILD_DIR": directory, "OPENOSC_RELEASE_LANGUAGE": locale.code}
             print(f"Building {locale.code if english_only else 'en+' + locale.code}", flush=True)
             subprocess.run(command, cwd=ROOT, env=environment, check=True)
 
-            for board_id, recovery_env, firmware_env in STM32_BUILDS:
+            for board_id, recovery_env, firmware_env in builds:
                 board = board_config.load(board_id)
                 firmware = build / firmware_env / package_image.image_name(board)
                 data = firmware.read_bytes()
@@ -244,13 +246,13 @@ def stage_esp(version, esp_packages, staged):
     return members
 
 
-def stage_release(version, esp_packages, release, *, esp_only=False):
+def stage_release(version, esp_packages, release, *, esp_only=False, boards=STM32_BOARD_IDS):
     output = release / "assets"
     output.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".staging-", dir=release) as directory:
         staged = Path(directory)
         if not esp_only:
-            build_stm32(version, staged)
+            build_stm32(version, staged, boards)
         # Releases before the ZIP layout staged these same generated images individually.
         legacy = stage_esp(version, esp_packages, staged)
 
@@ -283,6 +285,8 @@ def main():
                         help="Build only the Wireless Module images. Add --release-dir to stage both ZIPs.")
     parser.add_argument("--panel", action="store_true", help="Include the OpenOSC Panel bundle in the Wireless Module images")
     parser.add_argument("--panel-tag", help="Fetch a specific OpenOSC Panel release tag instead of latest")
+    parser.add_argument("--board", action="append", choices=STM32_BOARD_IDS,
+                        help="Build only this STM32 board's images (repeatable; default: every board)")
     parser.add_argument("--release-dir", type=Path, help="Stage release assets here instead of build/releases/vX.Y.Z")
     options = parser.parse_args()
     version = (ROOT / "VERSION").read_text(encoding="ascii").strip()
@@ -315,7 +319,8 @@ def main():
     if options.esp32_only and options.release_dir is None:
         return
     release = options.release_dir or ROOT / "build/releases" / f"v{version}"
-    stage_release(version, esp_packages, release.resolve(), esp_only=options.esp32_only)
+    stage_release(version, esp_packages, release.resolve(), esp_only=options.esp32_only,
+                  boards=options.board or STM32_BOARD_IDS)
 
 
 if __name__ == "__main__":
