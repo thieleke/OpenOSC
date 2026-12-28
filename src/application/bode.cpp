@@ -10,8 +10,7 @@
 // - The generator is asked once a point (BodePort::tune) and polled (tuned): the DAC is confirmed at
 //   once, the module only by its acknowledge of exactly that frame with the output ON; the settle counts
 //   from it. Its bounded retries are ModuleRecovery's; Failed or MaximumTuneMs fails the sweep.
-// - ZT706S gating: the module's control-word bit 10 is in every Scope word (frontend 0x1600 and the
-//   channels' words); only the DMM word needs generator::controlBits. Bode runs in the Scope only: no
+// - ZT706S gating: the module's control-word bit 10 is in every Scope and DMM word, so Bode needs no
 //   enable of its own.
 // - The original capture request (its channels' couplings too: the sweep's are AC, GitHub #87) and
 //   generator settings and output state are kept when the sweep starts
@@ -790,7 +789,8 @@ int16_t ApplicationController::remoteBodeAction(const char *name, const MenuRequ
         // Over a property panel as from Analyze; never over Settings, a list of files, a confirmation or a wizard.
         const bool modal = state_.settingsOpen || panel_ == Panel::Confirmation || panel_ == Panel::Images || panel_ == Panel::Captures ||
                            panel_ == Panel::Sessions || panel_ == Panel::QcFiles || panel_ == Panel::AwgFiles || panel_ == Panel::Zero ||
-                           panel_ == Panel::InterleaveMatch || panel_ == Panel::GainMatch || panel_ == Panel::Companion || panel_ == Panel::Themes;
+                           panel_ == Panel::InterleaveMatch || panel_ == Panel::GainMatch || panel_ == Panel::Companion || panel_ == Panel::Themes ||
+                           panel_ == Panel::Plugins;
         if (busy || modal) return -221;
         openBode(now); // Or a notice why not (RUN, both channels, no interleave, the last restore whole).
         return panel_ == Panel::Bode ? 0 : -221;

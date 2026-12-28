@@ -44,6 +44,19 @@ struct MeterContext {
     const char *qcLabel = nullptr;
     const char *qcLimits = nullptr, *qcCounts = nullptr;
     const char *qcTag = nullptr; // "QC ±5%" or "QC Min-Max": the pill after LIVE / HOLD on every DMM view (ScreenHost::qc).
+    // A DMM plugin in force (docs/PLUGINS.md; null: none): its name, its result for this reading and its own
+    // line. In QC check's place while that is off: the band, or the pill on the analog and trend displays.
+    const char *plugin = nullptr, *pluginValue = "", *pluginStatus = "";
+#if OPENOSC_PLUGINS
+    uint8_t pluginIndicator = 0; // OSC_INDICATOR_*: a bright body or a band at its top, over the user's look.
+    // The digits' picture (PluginFace), read while the DMM shows: valid until the next update(). Null: none.
+    // Another revision: other digits at the same place.
+    const uint8_t *pluginFace = nullptr;
+    uint32_t pluginFaceRevision = 0;
+    // The plugin's number and unit for the large digits, where its band shows (null: the reading's own). The
+    // reading then stands under them.
+    const char *pluginDigits = nullptr, *pluginUnit = "";
+#endif
     unsigned dbmOhms = dmm::DbmReference::Default; // What an AC voltage's dBm is referred to (GitHub #747).
     // Settings > Display > DMM: continuity, a flash mode: the probes read a closed circuit now
     // (dmm::Continuity::closed on the latest reading, also under HOLD): the screen flashes as the mode

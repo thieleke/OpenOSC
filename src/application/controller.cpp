@@ -24,6 +24,9 @@
 #include "openosc/application/power_hold.hpp"
 #include "openosc/usb/instrument_usb.hpp"
 #include "openosc/companion/link.hpp"
+#if OPENOSC_PLUGINS
+#include "openosc/plugin/session.hpp"
+#endif
 #ifdef OPENOSC_DIAG_MAILBOX
 #include "openosc/application/local_control.hpp"
 #endif
@@ -164,6 +167,9 @@ void ApplicationController::serviceMcuTemperature(uint32_t now) {
     started_ = uiReady_ && backend && applied.ok();
     if (bootStart_.armed) guardConfirmation_.armed(Board::milliseconds());
     performance_.start(DWT->CYCCNT);
+#if OPENOSC_PLUGINS
+    plugin::Session::instance().init();
+#endif
     InputService::enable();
     while (true) {
         const uint32_t passStart = Board::milliseconds();
@@ -213,10 +219,13 @@ void ApplicationController::serviceMcuTemperature(uint32_t now) {
         if (recorder_) serviceRecorder(now);
         serviceAwgFiles(now);
         serviceClone();
+#if OPENOSC_PLUGINS
+        if (!shots_.busy()) servicePlugins(now); // Before displayData(): a reading and its result show together.
+#endif
         // Step the decoder before displayData() so a newly published ResultSet is handed to
         // DecodeTable/DecodeStrip with its matching revision before render() draws (avoids a
         // one-frame stale-revision flash where DecodeTable::draw() resets c.set to nullptr).
-        if (!recorder_ && prefs_.scope.decoder.enabled && !shots_.busy()) serviceDecoder(now);
+        if (!recorder_ && decoder_.settings().enabled && !shots_.busy()) serviceDecoder(now);
         if (uiReady_ && !shots_.busy()) {
             const uint32_t start = DWT->CYCCNT;
             displayData(now);
@@ -259,11 +268,14 @@ void ApplicationController::serviceMcuTemperature(uint32_t now) {
             if (InputService::take(input)) { onKeys(input.events,now); refreshSoftKeys(); } // Captions follow at once.
             if (data_.parallel() && (!uiReady_ || state_.mode != MeasurementMode::Oscilloscope)) {
                 // A hidden trace has no display consumer, including in single-slot capture modes.
-                if (prefs_.scope.decoder.enabled && data_.frameHosts().demanding(now)) feedDecoder();
+                if (decoder_.settings().enabled && data_.frameHosts().demanding(now)) feedDecoder();
                 else data_.skipScopeDisplayFrame();
             }
             serviceDecoderCsv(now); // A file being saved: one bounded slice; nothing when none is.
             serviceThemes(now); // After the keys: a list just left gives the theme back before it is drawn.
+#if OPENOSC_PLUGINS
+            dropPlugins(); // Nor is a picture just left.
+#endif
             store(now);
             if (uiReady_) {
                 const uint32_t start = DWT->CYCCNT;
@@ -297,6 +309,9 @@ OPENOSC_GD32_HOT_CODE("main") void ApplicationController::render() {
     if (display_.borrowedBuffer() && !shots_.busy() && !imageReader_.busy() && !imageShowing_ &&
         !screenLease_.busy(Board::milliseconds())) {
         screenLease_.revoke();
+#if defined(OPENOSC_GD32H737) && OPENOSC_PLUGINS
+        if (display_.pluginBuffer() && plugin::Session::instance().release()) display_.releasePlugin();
+#endif
         display_.returnBackBuffer();
     }
     rendering_ = true;
@@ -349,6 +364,7 @@ void ApplicationController::applyPreferences() {
     battery_.trim(prefs_.batteryGainPermille, prefs_.batteryOffsetMv);
     view_.tooltips(prefs_.tooltipsHidden); // Boot and Reload settings JSON (GitHub #108).
     companion::link().zone(prefs_.utcOffsetQuarters); // Boot and Reload settings JSON: the saved time zone.
+    companion::link().beeper(companion::Beeper::pitch(prefs_.scope.beeperPitch), companion::Beeper::duty(prefs_.scope.beeperDuty));
     dismissDisabledAdjustment();
     view_.menuContrast(prefs_.menuContrast); // GitHub #44: the menus drawn from now on.
     // Boot and Reload settings JSON: their buildView() draws in it. A language whose fonts are missing
@@ -364,16 +380,12 @@ void ApplicationController::applyPreferences() {
     dataRefresh_=true;
 }
 bool ApplicationController::selectLanguage(uint8_t language) {
-    releaseKeptTrend(); // Before the font cache takes the GUI heap.
-    if (!fonts::ExternalFonts::needs(language)) { // English: its cache's GUI heap back, the verified map kept.
+    releaseKeptTrend(); // A view rebuild follows.
+    if (!fonts::ExternalFonts::needs(language)) { // English: the cached glyphs go, the verified map stays.
         fonts::ExternalFonts::release();
         return i18n::select(language);
     }
-    // Another language's cache shape (ExternalFonts): taken again by the first glyph drawn in this one.
-    if (fonts::ExternalFonts::activate(fs_)) {
-        if (language != i18n::language()) fonts::ExternalFonts::release();
-        return i18n::select(language);
-    }
+    if (fonts::ExternalFonts::activate(fs_)) return i18n::select(language);
     if (fonts::ExternalFonts::needs(i18n::language())) i18n::select(i18n::English);
     return false;
 }

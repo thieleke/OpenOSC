@@ -7,6 +7,7 @@
 #include "openosc/scpi/engine.hpp"
 #include "lvgl.h"
 #include <algorithm>
+#include <iterator>
 #include <new>
 
 namespace openosc::companion {
@@ -16,6 +17,9 @@ constexpr TextId SleepUnconfirmed = TextId::MsgCompanionSleepUnconfirmed;
 constexpr unsigned TimeoutMs = 2000, HelloTimeoutMs = 3000, LinkTimeoutMs = 500;
 constexpr uint32_t SpeedBackMs = 30000; // Without a missed reply this long, a fallback asks for the next speed again.
 constexpr uint32_t CaptureWaitMs = 250, WakePulseMs = 8, WakeSettleMs = 85;
+// A power off's wait for the module: enough for one left at another speed to return to Baud and be asked there.
+// Before its first answer it may be absent, and one just woken sleeps again by itself without Hello.
+constexpr uint32_t PowerOffMs = SpeedRevertMs + Retry::RevertMarginMs + 250, PowerOffUnansweredMs = 300;
 unsigned speedIndex(unsigned baud) {
     for (unsigned i = 0; i < SpeedCount; ++i) if (Speeds[i] == baud) return i;
     return 0;
@@ -100,6 +104,17 @@ bool Link::stop(bool releaseForRestart) {
     ++revision_;
     return true;
 }
+void Link::powerOff(uint32_t now) {
+    const bool unanswered = state_ == State::Starting && !recovery_.restarting();
+    stop(true);
+    if (state_ != State::Stopping || powerOff_) return;
+    powerOff_ = true;
+    powerOffBy_ = now + (unanswered ? PowerOffUnansweredMs : PowerOffMs);
+}
+// Link ends soon by itself, at a speed both sides know. EnterSwd hands the lines over.
+bool Link::overtaken() const {
+    return powerOff_ && pending_ != stopCommand_ && pending_ != Command::Link && pending_ != Command::EnterSwd;
+}
 bool Link::request(Command command, const uint8_t *data, size_t size) {
     const bool replacesBuzzer = (queued_.command == Command::Buzzer && command == Command::Buzzer) ||
                                (queued_.command == Command::BuzzerHold && (command == Command::Buzzer || command == Command::BuzzerHold));
@@ -151,6 +166,35 @@ bool Link::holdBuzzer(const BuzzerNote *note) {
     writeBuzzerNote(data, *note);
     return request(Command::BuzzerHold, data, sizeof data);
 }
+void Link::beeper(uint16_t hz, uint8_t duty) {
+    hz = Beeper::pitchValid(hz) ? hz : Beeper::DefaultHz;
+    duty = Beeper::duty(duty);
+    if (hz != beeperHz_ || duty != beeperDuty_) ++revision_;
+    beeperHz_ = hz;
+    beeperDuty_ = duty;
+}
+// The duty to the module when it differs from the one it has (a new link: always once, as the module
+// starts at its default), never while another command waits or after the module said it does not know it.
+void Link::queueBeeperDuty() {
+    // Keep the value being acknowledged intact, even if the user reverts to the last
+    // confirmed duty while the module is still applying a different one.
+    if (state_ != State::On || queuedCommand_ || pending_ == Command::BuzzerSetup || !status_.buzzer.available) return;
+    const bool dutyDue = dutySupport_ != DutySupport::No && dutySent_ != beeperDuty_;
+    if (dutyDue) {
+        if (set(Command::BuzzerSetup, beeperDuty_)) dutyAsked_ = beeperDuty_;
+        return; // The test waits for it.
+    }
+    if (!beeperTest_) return;
+    static constexpr BuzzerNote Test[] = {{Beeper::DefaultHz, 300}, {0, 150}, {Beeper::DefaultHz, 90}, {0, 90}, {Beeper::DefaultHz, 90}};
+    BuzzerNote notes[std::size(Test)];
+    for (size_t i = 0; i < std::size(Test); ++i) notes[i] = scaled(Test[i]);
+    if (playBuzzer(notes, std::size(notes))) beeperTest_ = false;
+}
+bool Link::testBeeper() {
+    if (!buzzerStatus().available) return false;
+    beeperTest_ = true;
+    return true;
+}
 uint32_t Link::time(uint32_t now) const { return utc_ ? utc_ + uint32_t(now - utcAt_) / 1000 : 0; }
 
 void Link::launch(Command command, const uint8_t *data, unsigned size, uint32_t now, bool autoClock) {
@@ -192,12 +236,13 @@ void Link::finish(InstrumentUsb &usb, State next, TextId notice) {
     pending_ = {};
     autoClockPending_ = false;
     buzzerAwaitingStatus_ = false;
+    beeperTest_ = false;
     parked_ = false;
     releaseStream();
     state_ = next;
     if (next != State::Debug) status_ = {};
     queuedCommand_ = pulsing_ = wakePending_ = waitingForCapture_ = loadingNetworks_ = false;
-    busBlocked_ = transferActive_ = false;
+    busBlocked_ = transferActive_ = powerOff_ = false;
     session_ = credit_ = inputAt_ = inputSize_ = networkCount_ = 0;
     reject_ = false;
     notice_ = notice;
@@ -244,6 +289,7 @@ void Link::accept(const Frame &frame, uint32_t now, InstrumentUsb &usb) {
     }
     if (frame.command == Command::ReleaseLink) {
         const bool released = frame.data[0] == uint8_t(Result::Ok);
+        if (!released && powerOff_) { stopCommand_ = Command::Sleep; return; } // Development Mode is off by now.
         finish(usb, released ? State::Off : State::Unavailable, released ? TextId::Count : TextId::MsgCompanionLinkReleaseUnconfirmed);
         return;
     }
@@ -261,6 +307,14 @@ void Link::accept(const Frame &frame, uint32_t now, InstrumentUsb &usb) {
         if (agreed) { ceiling_ = frame.data[2]; best_ = std::max(best_, ceiling_); }
         else if (frame.data[0] == uint8_t(Result::Failed) && ceiling_) { --ceiling_; speed_ = Speed::Untried; return; }
         speed_ = uart_.baud() != Baud ? Speed::Fast : Speed::Refused;
+        return;
+    }
+    if (frame.command == Command::BuzzerSetup) { // Failed from a module before it: no notice, the setting says so.
+        const bool ok = frame.data[0] == uint8_t(Result::Ok);
+        if (ok) dutySent_ = dutyAsked_;
+        if (dutySupport_ != (ok ? DutySupport::Yes : DutySupport::No)) ++revision_;
+        dutySupport_ = ok ? DutySupport::Yes : DutySupport::No;
+        dutyAsked_ = 0;
         return;
     }
     if (frame.data[0] != uint8_t(Result::Ok)) {
@@ -311,7 +365,8 @@ void Link::accept(const Frame &frame, uint32_t now, InstrumentUsb &usb) {
         if (!(next.flags & Flag::Ble)) next.signals.ble = SignalUnavailable;
         if (frame.size - offset > SsidBytes) return;
         std::memcpy(next.ssid, frame.data + offset, frame.size - offset);
-        if (((next.flags ^ status_.flags) & ~Flag::FileRequest) || next.mode != status_.mode || next.ip != status_.ip ||
+        if (next.reported != status_.reported || next.buzzer.available != status_.buzzer.available ||
+            ((next.flags ^ status_.flags) & ~Flag::FileRequest) || next.mode != status_.mode || next.ip != status_.ip ||
             next.idle != status_.idle || next.networks != status_.networks || next.wifiPower != status_.wifiPower ||
             next.developmentAvailable != status_.developmentAvailable || next.developmentEnabled != status_.developmentEnabled ||
             std::strcmp(next.ssid, status_.ssid) || std::strcmp(next.apPassword, status_.apPassword)) ++revision_;
@@ -319,6 +374,7 @@ void Link::accept(const Frame &frame, uint32_t now, InstrumentUsb &usb) {
         if (frame.command == Command::Status) buzzerAwaitingStatus_ = false;
         if (frame.command == Command::Hello && state_ == State::Starting) {
             state_ = State::On; notice_ = TextId::Count; ++revision_;
+            dutySent_ = dutyAsked_ = 0; dutySupport_ = DutySupport::Unknown; // Maybe another module, or updated.
         }
         if (loadingNetworks_ && !(status_.flags & Flag::Scanning) && networkCount_ >= status_.networks) {
             loadingNetworks_ = false; ++revision_;
@@ -442,6 +498,12 @@ void Link::serviceTransfer(uint32_t now, InstrumentUsb &usb) {
             }
         }
     }
+    if (overtaken()) {
+        // With the agreed speed in doubt Sleep starts at it, and its own retries alternate it with Baud.
+        if (retry_.alternate()) uart_.speed(Speeds[retry_.alternate()]);
+        pending_ = {};
+        return;
+    }
     if (revertAfterSilence(now)) {
         if (pending_ == Command::Link) {
             // A cached Link acknowledgement will not switch the module again. Use a new sequence.
@@ -509,8 +571,8 @@ void Link::missed(uint32_t now) {
 }
 
 // No reply in time. Link: Baud stays. Stream: its output may or may not have reached the module and
-// the input of its reply is gone, so the session closes. Status or Exchange in On, and Hello of such a
-// restart: the link restarts while LinkRecovery allows it. Anything else: the module is unavailable.
+// the input of its reply is gone, so the session closes. Periodic requests and BuzzerSetup can restart
+// the link within the LinkRecovery budget. Other commands leave the module unavailable.
 void Link::expire(uint32_t now, InstrumentUsb &usb) {
     if (pending_ != Command::Link && pending_ != Command::Stream) {
         const bool again = state_ == State::On ? recovery_.expired(autoClockPending_ ? Command::Status : pending_, now)
@@ -558,6 +620,7 @@ void Link::retime(uint32_t timerHz) {
 #endif
 
 void Link::poll(uint32_t now, bool busWindow, InstrumentUsb &usb, scpi::Engine &engine) {
+    queueBeeperDuty();
     pollWire(now, busWindow, usb, engine);
     // The parser can start a capture and revoke a transfer just armed. Keep it after the UART.
     if (state_ == State::On) serviceStream(now, usb, engine);
@@ -581,6 +644,7 @@ void Link::pollWire(uint32_t now, bool busWindow, InstrumentUsb &usb, scpi::Engi
         return;
     }
     if (!engaged()) return;
+    if (powerOff_ && int32_t(now - powerOffBy_) >= 0) { finish(usb, State::Unavailable, SleepUnconfirmed); return; }
     if (busBlocked_ == busWindow) {
         busBlocked_ = !busWindow;
         if (busBlocked_) blockedAt_ = now;
@@ -605,11 +669,12 @@ void Link::pollWire(uint32_t now, bool busWindow, InstrumentUsb &usb, scpi::Engi
             captureWindow_.release();
         }
         pulsing_ = false;
-        if (state_ == State::Stopping) { finish(usb, State::Off, TextId::MsgCompanionOff); return; }
+        // A power off still sends Sleep: the module may have been awake before the pulse.
+        if (state_ == State::Stopping && !powerOff_) { finish(usb, State::Off, TextId::MsgCompanionOff); return; }
     }
     if (wakePending_) {
         wakePending_ = false;
-        if (state_ == State::Stopping) { finish(usb, State::Off); return; }
+        if (state_ == State::Stopping && !powerOff_) { finish(usb, State::Off); return; }
         if (!uart_.open()) { finish(usb, State::Unavailable, TextId::MsgCompanionPinsOrClockUnavailable); return; }
         uart_.wake(true);
         pulsing_ = true;

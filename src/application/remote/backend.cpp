@@ -19,6 +19,9 @@
 #include "openosc/storage/open_readers.hpp"
 #include "openosc/platform/recovery_request.hpp"
 #include "openosc/companion/link.hpp"
+#if OPENOSC_PLUGINS
+#include "openosc/plugin/catalog.hpp"
+#endif
 
 namespace openosc {
 InstrumentBackend::InstrumentBackend(ApplicationController &application)
@@ -94,7 +97,7 @@ uint32_t InstrumentBackend::frameSequence() const {
 // In RUN with the decoder on, a host reads only decoded records (UI and USB on the same record, all
 // three views); in HOLD the held record and its result share their key: as before. Off: as before.
 bool InstrumentBackend::decodedRecords() const {
-    return application_.prefs_.scope.decoder.enabled && !application_.data_.scopeHeld();
+    return application_.decoder_.settings().enabled && !application_.data_.scopeHeld();
 }
 bool InstrumentBackend::record(scope::FrameLease &out) {
     auto &a = application_;
@@ -364,6 +367,9 @@ int InstrumentBackend::fileDelete(const char *path) {
         (a.panel_ == ApplicationController::Panel::Confirmation && a.confirmationImages_)))) return -221; // Being read or browsed.
     // Settings > Files & USB > Waveforms (GitHub #186): listed, confirmed or cleared there, deleted only there.
     if (a.capturesBrowsing() && !strncasecmp(path, CaptureFiles::Directory, std::strlen(CaptureFiles::Directory))) return -221;
+#if OPENOSC_PLUGINS
+    if (a.pluginsBrowsing() && !strncasecmp(path, plugin::Catalog::Directory, std::strlen(plugin::Catalog::Directory))) return -221;
+#endif
     const FRESULT result = f_unlink(path);
     return result == FR_OK ? 0 : result == FR_NO_FILE || result == FR_NO_PATH ? -256 : result == FR_INVALID_NAME ? -257 : -250;
 }
@@ -613,7 +619,7 @@ bool InstrumentBackend::decodeReport(scpi::DecodeReport &r) const {
                                                "unsupported", "timing", "ac_coupled", "probe_types"};
     static_assert(std::size(statuses) == unsigned(decoding::DecodeStatus::ProbeTypes) + 1);
     const auto protocol = scpi::decodeProtocolName;
-    const auto &d = application_.prefs_.scope.decoder;
+    const auto &d = application_.decoder_.settings();
     r.enabled = d.enabled;
     r.protocol = protocol(d.protocol);
     const auto &results = application_.decoder_.results();
@@ -637,7 +643,7 @@ int16_t InstrumentBackend::configureDecode(const decoding::Settings &settings) {
 }
 uint32_t InstrumentBackend::decodeExport(int16_t &error) {
     auto &csv = decoding::workspaceExport();
-    const uint32_t ticket = application_.prefs_.scope.decoder.enabled
+    const uint32_t ticket = application_.decoder_.settings().enabled
         ? csv.begin(decoding::CsvExport::Owner::Usb, application_.decoder_.results(), application_.decoder_.settings(), "OpenOSC " OPENOSC_VERSION) : 0;
     if (!ticket) error = csv.refusal() == decoding::CsvExport::Refusal::Busy ? -200 : -230;
     return ticket;

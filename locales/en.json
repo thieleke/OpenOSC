@@ -165,6 +165,22 @@
         "settings_display": "Display",
         "settings_files_and_usb": "Files & USB",
         "settings_device": "Device",
+        "plugins": "Plugins",
+        "plugin_file": {
+            "full": "File",
+            "note": "Row: the .OPL file chosen"
+        },
+        "plugin_enable": "Enable",
+        "plugin_disable": "Disable",
+        "plugin_enable_title": "Enable plugin?",
+        "plugin_replace_title": "Stop the running plugin?",
+        "plugin_press_key": {
+            "full": "Press the key on the instrument itself",
+            "note": "Refusal: a remote key cannot enable a plugin or send its waveform to the generator"
+        },
+        "plugin_none": "No .OPL files in {path}",
+        "plugin_output_off": "Turn the generator output off first",
+        "plugin_truncated": "Not all plugin files are listed",
         "settings_wireless_module": "Wireless Module",
         "settings_brightness": "Brightness",
         "settings_top_bar_counter": "Top bar counter",
@@ -2720,6 +2736,22 @@
             "full": "CH{channel} unfiltered: notch needs one mains period",
             "short": "CH{channel} unfiltered: lengthen the time/div",
             "note": "On the plot: channel {channel}'s trace is unfiltered, as its notch needs one mains period on screen"
+        },
+        "companion_beeper_group": {
+            "full": "Beeper",
+            "note": "Wireless Module group row: the buzzer the module drives (pitch, duty, test), GitHub #730"
+        },
+        "companion_beeper_title": {
+            "full": "BEEPER",
+            "note": "Wireless Module page title: the buzzer settings (upper case like the other titles)"
+        },
+        "companion_beeper_pitch": {
+            "full": "Tone pitch",
+            "note": "Beeper row: the frequency of the meter's own tones (diode tones, DMM QC check beeps), in Hz"
+        },
+        "companion_beeper_test": {
+            "full": "Test beep",
+            "note": "Beeper row (action): plays a test pattern with the pitch and duty shown, to find the loudest by ear"
         }
     }
 }

@@ -4,6 +4,7 @@
 #include "openosc/ui/screens/instrument_screen.hpp"
 #include "openosc/ui/screens/meter_context.hpp"
 #include "openosc/ui/components/meter_style.hpp"
+#include "openosc/ui/components/plugin_face.hpp"
 #include "openosc/ui/screens/screen_layout.hpp"
 
 namespace openosc::ui {
@@ -44,8 +45,8 @@ public:
     const BlockSpan &digitalSpan(DigitalBlock block) const { return digitalSpans_[unsigned(block)]; }
     const BlockSpan &analogSpan(AnalogBlock block) const { return analogSpans_[unsigned(block)]; }
 
-    // The look the settings resolve to (tests, the status bar's shell colours): a continuity flash's
-    // body (paint) never reaches the status bar.
+    // The look the settings resolve to (tests, the status bar's shell colours): neither a continuity
+    // flash's nor a plugin indicator's body (paint) reaches the status bar.
     const MeterLook &look() const { return base_; }
     unsigned paletteScheme() const { return palette_; }
     // DMM continuity Beep + Top Flash on now: the status bar flashes (ApplicationView::paintStatusIndicators),
@@ -58,6 +59,23 @@ private:
     void reading(const char *text, DataStatus state, bool standalone = false);
     // The DMM's look (palette, face, overrides): resolved and applied only when it changes.
     void style(unsigned face, unsigned palette, const MeterAppearance &appearance);
+#if OPENOSC_PLUGINS
+    // A plugin's indicator (MeterContext::pluginIndicator) on this layout: look_ is own_ with its colours.
+    struct Indicator {
+        uint8_t kind = 0;
+        bool analog = false, unitAbove = false; // What the top band has under its texts.
+        bool operator==(const Indicator &o) const { return kind == o.kind && analog == o.analog && unitAbove == o.unitAbove; }
+    };
+    void indicate(unsigned kind);
+    bool pluginBanded() const;
+    // Full width: digital, the sign row and what is free above it; analog, the rows above the sign.
+    lv_area_t pluginBand() const;
+    static void drawBand(lv_event_t *event);
+    static constexpr int BandMargin = 2, AnalogBand = 4; // Its rows below the sign row; its height on the analog display.
+    Indicator indicator_;
+    MeterLook own_;
+    PluginFace pluginFace_;
+#endif
     void layout(bool analog);
     // The DC/AC letters' baseline (screen y) on the digital sign row.
     int signBaseline() const;
@@ -77,7 +95,7 @@ private:
     unsigned face_ = 0, palette_ = 0;
     MeterAppearance appearance_;
     MeterLook base_; // The resolved look (style); the cards always use it.
-    MeterLook look_; // The body's look in force: base_, or the flash's black on yellow.
+    MeterLook look_; // The body's look in force: base_ (or own_ under a plugin), with a flash or indicator over it.
     bool analog_ = false, held_ = false, styled_ = false;
     bool statistics_ = true; // The measurements block has its statistics' rows (or the trend).
     bool recording_ = false;

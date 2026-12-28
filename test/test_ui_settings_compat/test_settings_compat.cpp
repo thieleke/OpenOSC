@@ -232,6 +232,23 @@ void test_two_line_decoder_round_trip() {
     }
 }
 
+// MIDI keeps its key, channel and Idle level (the shared UART polarity) after a restart.
+void test_midi_decoder_round_trip() {
+    Preferences prefs = changed();
+    auto &decoder = prefs.scope.decoder;
+    decoder.protocol = decoding::Protocol::Midi;
+    decoder.enabled = 1;
+    decoder.channel = 1;
+    decoder.uart.inverted = 1;
+    const std::string json = encode(prefs);
+    TEST_ASSERT_TRUE_MESSAGE(json.find("\"midi\"") != std::string::npos, json.c_str());
+    const Preferences read = parse(json);
+    TEST_ASSERT_EQUAL_UINT(unsigned(decoding::Protocol::Midi), unsigned(read.scope.decoder.protocol));
+    TEST_ASSERT_EQUAL_UINT(1, read.scope.decoder.channel);
+    TEST_ASSERT_EQUAL_UINT(1, read.scope.decoder.uart.inverted); // The shared UART polarity.
+    assertKept(read);
+}
+
 void test_math_settings_round_trip() {
     StaticJsonDocument<16384> doc;
     for (unsigned op = 0; op < unsigned(plot::Math::Count); ++op) {
@@ -261,8 +278,38 @@ void test_math_settings_round_trip() {
     }
 }
 
+// Settings > Wireless Module > Beeper (GitHub #730): written under companion only away from the defaults,
+// read back, and a value not offered keeps the default.
+void test_beeper_round_trip() {
+    Preferences prefs = changed();
+    const auto plain = encode(prefs);
+    TEST_ASSERT_TRUE(plain.find("beeper_") == std::string::npos);
+    prefs.scope.beeperPitch = 24;
+    prefs.scope.beeperDuty = 40;
+    const auto json = encode(prefs);
+    const auto at = json.find("\"companion\"");
+    TEST_ASSERT_TRUE(at != std::string::npos);
+    TEST_ASSERT_TRUE(json.find("\"beeper_hz\"", at) != std::string::npos);
+    TEST_ASSERT_TRUE(json.find("\"beeper_duty\"", at) != std::string::npos);
+    const auto read = parse(json);
+    assertKept(read);
+    TEST_ASSERT_EQUAL_UINT8(24, read.scope.beeperPitch);
+    TEST_ASSERT_EQUAL_UINT8(40, read.scope.beeperDuty);
+    const auto sep = json.find("\"beeper_hz\": ") != std::string::npos ? std::string(": ") : std::string(":");
+    const auto odd = parse(replaced(replaced(json, "\"beeper_hz\"" + sep + "2400", "\"beeper_hz\"" + sep + "2450"),
+                                    "\"beeper_duty\"" + sep + "40", "\"beeper_duty\"" + sep + "99"));
+    TEST_ASSERT_EQUAL_UINT8(0, odd.scope.beeperPitch);
+    TEST_ASSERT_EQUAL_UINT8(0, odd.scope.beeperDuty);
+    // Narrowing first would make these invalid values look like 2400 Hz and 40%.
+    const auto overflow = parse(replaced(replaced(json, "\"beeper_hz\"" + sep + "2400", "\"beeper_hz\"" + sep + "67936"),
+                                         "\"beeper_duty\"" + sep + "40", "\"beeper_duty\"" + sep + "296"));
+    TEST_ASSERT_EQUAL_UINT8(0, overflow.scope.beeperPitch);
+    TEST_ASSERT_EQUAL_UINT8(0, overflow.scope.beeperDuty);
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_beeper_round_trip);
     RUN_TEST(test_unknown_base_function_is_rejected);
     RUN_TEST(test_stale_extension_cannot_override_the_base_function);
     RUN_TEST(test_current_loop_is_written_for_older_builds);
@@ -272,6 +319,7 @@ int main() {
     RUN_TEST(test_long_backlight_timeout_through_setting_paths);
     RUN_TEST(test_wrong_type_still_refuses_the_file);
     RUN_TEST(test_two_line_decoder_round_trip);
+    RUN_TEST(test_midi_decoder_round_trip);
     RUN_TEST(test_math_settings_round_trip);
     return UNITY_END();
 }

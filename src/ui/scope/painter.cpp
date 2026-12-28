@@ -47,6 +47,9 @@ void Painter::draw() {
         // The overlay's spectrum spans the whole width over its own frequency axis: the words
         // would read as if it ended there, so it keeps only the tint and the edge.
         if (mode == Mode::Time) recordGapLabels(gaps);
+#if OPENOSC_PLUGINS
+        if (ready && model_.options().timeView()) pluginLayer();
+#endif
     }
     if (ready && !spectrumOnly && mode != Mode::Eye) { // The eye has its own marks (eye_drawing.cpp).
         // Include the side margins when painting the markers and their guides.
@@ -59,6 +62,9 @@ void Painter::draw() {
             if (mode == Mode::SpectrumOverlay) spectrum();
             if (thdOverlay) cursors();
         }
+    } else if (!model_.hasFrame()) { // Normal and Single wait for the first trigger with its markers shown (GitHub #777).
+        layer_->_clip_area = margins;
+        triggerMarkers();
     }
     if (plot) harmonicMarkers();
     layer_->_clip_area = saved;
