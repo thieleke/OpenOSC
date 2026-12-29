@@ -70,6 +70,8 @@ OpenOSC keeps the factory bootloader and factory calibration intact. [Return to 
 
 Run `pio run` from the repository root with [PlatformIO](https://platformio.org/). See [Building](https://github.com/bve/OpenOSC/wiki/Building) for targets and outputs, [Translating](docs/TRANSLATING.md) for languages and [Architecture](https://github.com/bve/OpenOSC/wiki/Architecture-Overview) for the source layout. The first application build needs internet access to download the [plugin engine](vendor/wamr/README.md).
 
+On Windows, `scripts/build_release.ps1` builds a release into `build\releases\v<version>\assets` (with a `SHA256SUMS` manifest). With no arguments it builds the English ZT-706S recovery and firmware; use `-Board zt703s -Language de` for a single board/language pair, or `-All` for every board, language, and Wireless Module image.
+
 ## Contributing
 
 [Report a bug](https://github.com/bve/OpenOSC/issues/new/choose) · [Contribution guide](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Security policy](SECURITY.md)
