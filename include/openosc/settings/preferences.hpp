@@ -21,12 +21,20 @@ struct Preferences {
     uint64_t timebaseNs = 1000000;
     uint32_t millivolts[2] = {500, 500}, meterFunction = 0;
     enum class ThemeMode : uint8_t { Custom, BuiltinDefaults, Builtin }; // One byte: the three after it make room for utcOffsetQuarters.
+#if defined(OPENOSC_LITE)
+    ThemeMode theme = ThemeMode::Builtin; // Never Custom: LITE reads no theme file, only its saved plot settings.
+#else
     ThemeMode theme = ThemeMode::Custom;
+#endif
     // Settings > Wireless Module > Time zone: the fixed offset from UTC in quarter hours (companion::TimeZone);
     // 0 (UTC, older files) leaves the module's time as it is. Applied to the time shown and to new file
     // timestamps. Saved as utc_offset_minutes.
     int8_t utcOffsetQuarters = 0;
+#if defined(OPENOSC_LITE)
+    static constexpr bool useBuiltinTheme() { return true; }
+#else
     bool useBuiltinTheme() const { return theme != ThemeMode::Custom; }
+#endif
     uint8_t showFps = 1; // 0 off, 1 FPS, 2 sample rate (scope).
     // Settings > Display > Tooltips (GitHub #108): the kinds hidden, a bit each (Tooltips); 0 (older
     // files) shows all. In showFps's word: the layout keeps its size.
@@ -55,12 +63,8 @@ struct Preferences {
     // Status bar > Battery color (#502). Use the padding before generatorArbitraryRate.
     // Inherit keeps the current screen's text color. The low-battery warning always takes priority.
     uint8_t batteryColor = ColorValue::Inherit;
+    bool generatorKeepPowered = false; // ZT706S idle supply. Uses the last byte before generatorArbitraryRate.
     static constexpr bool batteryColorValid(uint8_t color) { return color < ColorCatalog::Swatches || color == ColorValue::Inherit; }
-    // Settings > Display > DMM: continuity (dmm::Continuity::FlashMode): 0 beep only (the meter's own,
-    // older files), 1 beep and the DMM body flashes yellow on a closed circuit, 2 beep and white flash,
-    // 3 beep and top flash only (dmm::Continuity::closed, ui::MeterScreen::flash). The same padding.
-    uint8_t continuityFlash = 0;
-    static constexpr uint8_t ContinuityFlashModes = 4;
     uint32_t generatorArbitraryRate = 1024000;
     bool menuLeftStep = false; // Settings > Display > Left key in menus. Uses the padding before generatorMillihertz.
     MenuContrast menuContrast = MenuContrast::Theme; // Settings > Display > Menu contrast (GitHub #44). The same padding.
@@ -74,7 +78,8 @@ struct Preferences {
     uint16_t generatorMinimumCode = 1000, generatorMaximumCode = 3000;
     generator::Program generatorProgram;
     uint8_t generatorSquareDrive = 0; // generator::SquareDrive (ZT703S Dedicated square): 0 factory, 1 PWM.
-    bool generatorReference = true; // Automatic 1 kHz while the Scope is active and the user's output is off.
+    static constexpr bool DefaultReference = board::Current::Features.generator != board::GeneratorDriver::SerialModule;
+    bool generatorReference = DefaultReference; // Automatic 1 kHz while Scope is active and the user's output is off.
     // Settings > Display > Adjustment pop-ups (GitHub #395, #418): Off, DMM, Scope or Both. Scope: a value
     // pop-up on the Scope view while a setting changes; DMM: the function the DMM settles on after F1-F4.
     // Absent from older files: none; their On (the Scope's key alone) covers both screens (PreferencesJson).
@@ -93,6 +98,14 @@ struct Preferences {
     uint8_t companionPower() const { return companionState & 1; }
     uint8_t companionWifiMode() const { return (companionState >> 1) & 3; }
     bool companionInstalled() const { return (companionState & 8) != 0; }
+    // Settings > Display > DMM: continuity (dmm::Continuity::FlashMode): 0 beep only (the meter's own,
+    // older files), 1 beep and the DMM body flashes yellow on a closed circuit, 2 beep and white flash,
+    // 3 beep and top flash only (dmm::Continuity::closed, ui::MeterScreen::flash). Bits 4-5 of
+    // companionState: the byte before generatorArbitraryRate is generatorKeepPowered's, and Preferences
+    // is at its size limit, so the mode shares the free bits (bits 6-7 stay free).
+    static constexpr uint8_t ContinuityFlashModes = 4;
+    uint8_t continuityFlash() const { return (companionState >> 4) & 3; }
+    void setContinuityFlash(uint8_t mode) { companionState = (uint8_t)((companionState & ~0x30u) | ((mode & 3u) << 4)); }
     void setCompanionPower(bool on) { companionState = (uint8_t)((companionState & ~1u) | (on ? 1u : 0u)); }
     void setCompanionWifiMode(uint8_t mode) { companionState = (uint8_t)((companionState & ~6u) | ((mode & 3u) << 1)); }
     void setCompanionInstalled(bool fitted) { companionState = (uint8_t)((companionState & ~8u) | (fitted ? 8u : 0u)); }
@@ -120,17 +133,29 @@ struct Preferences {
         scope::SamplePlan sampling;
         return brightness >= 10 && brightness <= 100 && mode < InstrumentModeCount && timebaseNs >= 10 &&
                timebaseNs <= 20000000000ULL && scope::VoltageRanges::contains(millivolts[0]) &&
+#if defined(OPENOSC_LITE)
+               scope::VoltageRanges::contains(millivolts[1]) && MeterPreferences::functionOffered(meterFunction) &&
+#else
                scope::VoltageRanges::contains(millivolts[1]) && meterFunction < MeterFunctionCount &&
+#endif
+#if defined(OPENOSC_LITE)
+               theme <= ThemeMode::Builtin && showFps <= 2 && Tooltips::valid(tooltipsHidden) && batteryDisplay < 3 && batteryColorValid(batteryColor) && power::BatteryGauge::trimValid(batteryGainPermille, batteryOffsetMv) && panReverse < 2 && clockIndicator <= 1 && swapChannels <= 1 && companion::TimeZone::known(utcOffsetQuarters) && unsigned(menuContrast) < MenuContrastCount && language < i18n::LanguageCount && holdTime < 3 && usbController < UsbControllerCount &&
+#else
                theme <= ThemeMode::Builtin && showFps <= 2 && Tooltips::valid(tooltipsHidden) && batteryDisplay < 3 && batteryColorValid(batteryColor) && power::BatteryGauge::trimValid(batteryGainPermille, batteryOffsetMv) && panReverse < 2 && clockIndicator <= 1 && swapChannels <= 1 && companion::TimeZone::known(utcOffsetQuarters) && unsigned(menuContrast) < MenuContrastCount && language < i18n::LanguageCount && holdTime < 3 && usbController < UsbControllerCount && bode.valid() &&
+#endif
                validProgram() && generator::DacScale::valid(generatorFullScaleMillivolts) &&
+#if defined(OPENOSC_LITE)
+               generatorShape < generator::ShapeCount &&
+#else
                generatorShape < generator::ShapeCount && generator::ArbitraryLimits::rate(generatorArbitraryRate) &&
+#endif
                generatorMillihertz >= generator::Capabilities::MinimumMillihertz &&
                generatorMillihertz <= generator::Capabilities::maximumMillihertz(generator::Shape(generatorShape),generator::Level(generatorLevel)) &&
                generatorDutyPermille >= generator::Capabilities::MinimumDutyPermille &&
                generatorDutyPermille <= generator::Capabilities::MaximumDutyPermille &&
                generatorAmplitudeMillivolts <= generator::Capabilities::amplitudeLimitMillivolts(generator::Shape(generatorShape), generatorMillihertz) &&
                (!generator::Capabilities::AmplitudeStepMillivolts || !(generatorAmplitudeMillivolts % (generator::Capabilities::AmplitudeStepMillivolts ? generator::Capabilities::AmplitudeStepMillivolts : 1))) &&
-               generatorLevel<4 && generatorSquareDrive<2 && generatorStartup<2 && generatorLastOutput<2 && continuityFlash<ContinuityFlashModes && companionWifiMode()<3 && generatorArrangement.valid() && generatorMinimumCode<=generatorMaximumCode &&
+               generatorLevel<4 && generatorSquareDrive<2 && generatorStartup<2 && generatorLastOutput<2 && continuityFlash()<ContinuityFlashModes && companionWifiMode()<3 && generatorArrangement.valid() && generatorMinimumCode<=generatorMaximumCode &&
                generatorMaximumCode<=4095 && scope.valid() && meter.valid() && idle.valid() &&
                scope::SamplePlan::calculate(timebaseNs,
                     scope::RecordBudget::perChannel(scope.recordPoints,scope::RecordBudget::channels(scope.enabled[0],scope.enabled[1])),

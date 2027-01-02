@@ -3,6 +3,7 @@
 #include <cstdio>
 #include "openosc/calibration/record.hpp"
 #include "openosc/recovery/action.hpp"
+#include "openosc/update/layout.hpp"
 
 namespace openosc {
 namespace {
@@ -120,9 +121,11 @@ void RecoveryScreens::calibration(unsigned channel, bool hex) {
     // The identity calibration files are bound to (a compact record's own CRC; Ambiguous reads as long).
     screen_.text(8, 198, "ID CRC:");
     if (valid) screen_.number(62, 198, decoded.crc(), 4, 16); else screen_.text(62, 198, "----");
-    screen_.text(168, 198, "BASE:0801C000");
-    screen_.text(8, 210, "346B EXTRA:");
-    for (unsigned i = 0; i < 4; ++i) screen_.number(80 + i * 42, 210, record.word(336 + i * 2), 4, 16);
+    screen_.text(168, 198, "BASE:");
+    screen_.number(198, 198, layout::CalibrationBase, 8, 16);
+    screen_.text(8, 210, "EXTRA:");
+    const unsigned words = valid && decoded.format() == FactoryRecordFormat::Extended ? 8 : 4;
+    for (unsigned i = 0; i < words; ++i) screen_.number(60 + i * 32, 210, record.word(336 + i * 2), 4, 16);
     screen_.present();
 }
 }

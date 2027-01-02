@@ -7,7 +7,7 @@ namespace openosc {
 // segments continued past them (the factory's interpolator, 703s_main:08049BDC); false when a node
 // is no valid compare (over 9999) or the position is outside 0..160.
 bool interpolateCompare(const uint16_t (&row)[7], int position, uint16_t &compare);
-// The factory record at 0x0801C000 comes in three layouts. Long (the factory UI writer 0803D548): 168
+// The factory record at layout::CalibrationBase comes in four layouts. Long (factory writer 0803D548): 168
 // offset words, gain words at +336/+338 (gain x 100, 0: never written), the interleave correction
 // float at +340 and the CRC-16 of bytes 0..343 at +344. Compact (seen on ZT703S units): the offsets
 // and their CRC-16 at +336; bytes 338..345 are not fields. Most units hold zeros there. The CRC
@@ -25,9 +25,13 @@ bool interpolateCompare(const uint16_t (&row)[7], int position, uint16_t &compar
 // zero residue makes it long-valid too (long CRC 0):
 // Ambiguous again, read as long; the explicit policy mkr reads it as MKR. The MKR application itself
 // (V1.6.12) reads the long layout and falls back to built-in defaults: this decoder is OpenOSC's.
-// Values keep their numbers (JSON and SCPI): Mkr is appended.
+// Extended (issue #847, ZT706S with factory firmware 1.6.37) shares Long's first 344 bytes.
+// Two extra floats at +344/+348 were both 1.0 on that unit. Check them for finiteness without
+// applying them until their meaning is known. The CRC-16 at +352 covers all 352 preceding bytes
+// and identifies the record. Auto checks this layout last to preserve existing profile identities
+// when a zero-padded older record also passes the extended CRC check.
 enum class FactoryRecordPolicy : uint8_t { Auto, Long, Compact, Mkr };
-enum class FactoryRecordFormat : uint8_t { Long, Compact, Ambiguous, Mkr };
+enum class FactoryRecordFormat : uint8_t { Long, Compact, Ambiguous, Mkr, Extended };
 // Upper-case names (SCPI SYST:CAL:FACT:FORM?, the Recovery view).
 inline const char *factoryRecordName(FactoryRecordPolicy policy) {
     return policy == FactoryRecordPolicy::Long ? "LONG" : policy == FactoryRecordPolicy::Compact ? "COMPACT"
@@ -35,14 +39,16 @@ inline const char *factoryRecordName(FactoryRecordPolicy policy) {
 }
 inline const char *factoryRecordName(FactoryRecordFormat format) {
     return format == FactoryRecordFormat::Compact ? "COMPACT" : format == FactoryRecordFormat::Ambiguous ? "AMBIGUOUS"
-         : format == FactoryRecordFormat::Mkr ? "MKR" : "LONG";
+         : format == FactoryRecordFormat::Mkr ? "MKR" : format == FactoryRecordFormat::Extended ? "EXTENDED" : "LONG";
 }
 class CalibrationData {
   public:
-    static constexpr size_t RecordBytes = 346;
+    static constexpr size_t RecordBytes = 346;         // Every layout but Extended.
+    static constexpr size_t ExtendedRecordBytes = 354; // All layouts: what the Flash reader passes.
     static constexpr uint16_t DefaultGainWord = 120; // An unwritten gain word (0): the factory's 1.20 (0803D618).
-    // The one decoder of the record (the application and Recovery). False (and nothing changed) for a
-    // wrong length or CRC, a non-finite correction, or a layout the policy rules out.
+    // The one decoder of the record (the application and Recovery), from exactly RecordBytes or
+    // ExtendedRecordBytes. False (and nothing changed) for another length, a wrong CRC, a non-finite
+    // float, or a layout the policy rules out.
     bool load(const uint8_t *bytes, size_t length, FactoryRecordPolicy policy = FactoryRecordPolicy::Auto);
     bool valid() const { return valid_; }
     // The CRC of the selected layout. User calibration profiles are bound to this identity.
@@ -68,8 +74,9 @@ class CalibrationData {
     // scopeScale and ScopeCalibration's nominal defaults (no record) share. False out of its bounds.
     static bool transfer(double gain, uint32_t millivoltsPerDivision, int position, double displayGain,
                          double &voltsPerCode, double &zeroCode);
-    // Record +0x154 (float32, default -1.0): the factory correction added to the HIGH ADC's points of
-    // an interleaved record (0804E640); an enabled service offset (InterleaveProfile) replaces it.
+    // Record +0x154 (float32, default -1.0; long and extended): the factory correction added to the
+    // HIGH ADC's points of an interleaved record (0804E640); an enabled service offset
+    // (InterleaveProfile) replaces it.
     // 0 for a compact or an MKR record (none stored).
     float interleaveCorrection() const { return correction_; }
 

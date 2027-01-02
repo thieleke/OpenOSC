@@ -36,6 +36,7 @@ template <class T, class V, size_t N> bool listed(T &field, unsigned index, cons
     return true;
 }
 using P = Preferences;
+#if !defined(OPENOSC_LITE)
 template <ScopeKeys::Function Key> constexpr Setting hold(const char *path, const char *absent = nullptr) {
     return {path, Kind::Name, 0, absent, nullptr,
             [](P &t, const P &f) { t.scope.keys.holds[Key] = f.scope.keys.holds[Key]; },
@@ -45,6 +46,7 @@ template <ScopeKeys::Function Key> constexpr Setting hold(const char *path, cons
                 return true;
             }};
 }
+#endif
 // The Settings pages' rows that take a value, in the menu's order: Language, Display (and its Scope
 // shortcuts and Tooltips), Files & USB, Device > Performance and Power.
 constexpr Setting Settings[] = {
@@ -74,20 +76,27 @@ constexpr Setting Settings[] = {
      [](P &v, unsigned i) { return indexed(v.scope.keys.automatic, i, unsigned(ScopeKeys::Auto::Count)); }},
     {"scope.keys.keep_offset", Kind::Bool, 0, "false", nullptr,
      [](P &t, const P &f) { t.scope.keys.keepOffset = f.scope.keys.keepOffset; }, nullptr},
+#if !defined(OPENOSC_LITE)
     hold<ScopeKeys::F1>("scope.keys.f1_hold", "\"probe\""), hold<ScopeKeys::F2>("scope.keys.f2_hold"),
     hold<ScopeKeys::F3>("scope.keys.f3_hold", "\"trigger_midpoint\""), hold<ScopeKeys::F4>("scope.keys.f4_hold"),
+#endif
     {"scope.keys.keep_zoom", Kind::Bool, 0, "false", nullptr, [](P &t, const P &f) { t.scope.keys.keepZoom = f.scope.keys.keepZoom; }, nullptr},
     {"scope.keys.invert_scale", Kind::Bool, 0, "false", nullptr,
      [](P &t, const P &f) { t.scope.keys.invertScale = f.scope.keys.invertScale; }, nullptr},
     {"display.tooltips_off", Kind::Number, 0, nullptr, nullptr, [](P &t, const P &f) { t.tooltipsHidden = f.tooltipsHidden; }, nullptr},
     {"display.menu_contrast", Kind::Name, 0, "\"theme\"", nullptr, [](P &t, const P &f) { t.menuContrast = f.menuContrast; },
      [](P &v, unsigned i) { return indexed(v.menuContrast, i, MenuContrastCount); }},
+#if defined(OPENOSC_LITE)
+    // Settings > Display > Scope colors: the built-in schemes.
+    {"scope.appearance.scheme", Kind::Name, 0, nullptr, nullptr, [](P &t, const P &f) { t.scope.appearance.scheme = f.scope.appearance.scheme; },
+     [](P &v, unsigned i) { return indexed(v.scope.appearance.scheme, i, unsigned(ScopeScheme::Count)); }},
+#endif
     {"multimeter.large_reading", Kind::Bool, 0, nullptr, nullptr, [](P &t, const P &f) { t.meter.largeReading = f.meter.largeReading; }, nullptr},
     {"multimeter.remember_function", Kind::Bool, 0, "false", nullptr,
      [](P &t, const P &f) { t.meterRememberFunction = f.meterRememberFunction; }, nullptr},
     {"multimeter.continuity_flash", Kind::Name, 0, "\"beep\"", nullptr,
-     [](P &t, const P &f) { t.continuityFlash = f.continuityFlash; },
-     [](P &v, unsigned i) { return indexed(v.continuityFlash, i, P::ContinuityFlashModes); }},
+     [](P &t, const P &f) { t.setContinuityFlash(f.continuityFlash()); },
+     [](P &v, unsigned i) { if (i >= P::ContinuityFlashModes) return false; v.setContinuityFlash(uint8_t(i)); return true; }},
     {"usb.controller", Kind::Name, 0, nullptr, nullptr, [](P &t, const P &f) { t.usbController = f.usbController; },
      [](P &v, unsigned i) { return indexed(v.usbController, i, Preferences::UsbControllerCount); }},
     {"scope.run_mode", Kind::Number, Capture | RunModeRow, nullptr, nullptr, [](P &t, const P &f) { t.scope.runMode = f.scope.runMode; },
@@ -110,7 +119,12 @@ constexpr Setting Settings[] = {
      [](P &v, unsigned i) { return indexed(v.holdTime, i, 3); }},
     {"generator.startup_output", Kind::Name, 0, nullptr, nullptr, [](P &t, const P &f) { t.generatorStartup = f.generatorStartup; },
      [](P &v, unsigned i) { return indexed(v.generatorStartup, i, 2); }},
-    {"generator.reference_output", Kind::Bool, 0, "true", nullptr, [](P &t, const P &f) { t.generatorReference = f.generatorReference; }, nullptr},
+    {"generator.reference_output", Kind::Bool, 0, P::DefaultReference ? "true" : "false", nullptr,
+     [](P &t, const P &f) { t.generatorReference = f.generatorReference; }, nullptr},
+#if OPENOSC_BOARD == 706
+    {"generator.keep_powered", Kind::Bool, 0, "false", nullptr,
+     [](P &t, const P &f) { t.generatorKeepPowered = f.generatorKeepPowered; }, nullptr},
+#endif
     {"power.battery_gain_permille", Kind::Number, 0, nullptr, nullptr,
      [](P &t, const P &f) { t.batteryGainPermille = f.batteryGainPermille; }, nullptr},
     {"power.battery_offset_mv", Kind::Number, 0, nullptr, nullptr, [](P &t, const P &f) { t.batteryOffsetMv = f.batteryOffsetMv; }, nullptr},

@@ -23,15 +23,16 @@ export const features = named("OSC_FEATURE_");
 
 // "record", "meter", ...: the OSC_PORT_* names of abi.h, and the port that one of them builds on.
 export const ports = named("OSC_PORT_");
-const bases = {live: "meter", ...Object.fromEntries(["hold", "save", "dual", "reference", "trace", "marker", "decoder", "edges", "cursors", "stats"].map(name => [name, "record"]))};
+const bases = {live: "meter", cues: "meter", recorder: "live", sound: "cues", threshold: "edges", ...Object.fromEntries(["hold", "save", "dual", "reference", "trace", "marker", "decoder", "edges", "cursors", "stats"].map(name => [name, "record"]))};
 const unsupported = mask => Object.keys(bases).filter(name => mask & ports[name] && !(mask & ports[bases[name]]));
 const isExtension = m => m.kind === abi.OSC_KIND_EXTENSION;
+export const isStream = m => m.abiMinor === StreamMinor;
 
 // The ports an extension gets from an instrument without those of the list `absent`.
-export function grantedPorts({requires, optional}, absent = []) {
+export function grantedPorts({requires, optional, abiMinor}, absent = []) {
     for (const name of absent) if (!Object.hasOwn(ports, name)) fail(`There is no port "${name}". Known: ${Object.keys(ports).join(", ")}.`);
-    let mask = (requires | optional) & abi.OSC_KNOWN_PORTS & ~bitsOf(ports, absent);
-    mask &= ~bitsOf(ports, unsupported(mask));
+    let mask = (requires | optional) & knownPorts(abiMinor) & ~bitsOf(ports, absent);
+    while (unsupported(mask).length) mask &= ~bitsOf(ports, unsupported(mask));
     const missing = namesOf(ports, requires & ~mask);
     if (missing.length) fail(`The plugin requires ${missing.join(", ")}.`);
     return mask;
@@ -45,7 +46,9 @@ const featuresFor = m => isContinuity(m) ? {indicator: abi.OSC_METER_INDICATOR} 
 const settingsOf = m => isExtension(m) || (m.kind === abi.OSC_KIND_BLOCK && m.abiMinor > 1) ? abi.OSC_BLOCK_PARAMS : abi.OSC_MAX_PARAMS;
 const Minors = Array.from({length: abi.OSC_ABI_MINOR}, (_, i) => i + 1);
 const versionName = minor => `${abi.OSC_ABI_MAJOR}.${minor}`;
-const ExtensionMinor = 3;
+const ExtensionMinor = 3, StreamMinor = 4;
+const extensionVersion = n => n === ExtensionMinor || n === 5;
+const knownPorts = minor => minor === ExtensionMinor ? abi.OSC_LEGACY_PORTS : abi.OSC_KNOWN_PORTS;
 const listed = (names, last) => names.length > 1 ? `${names.slice(0, -1).join(", ")} ${last} ${names.at(-1)}` : names.join();
 
 const width = (record, field) => records[record].fields[field].count;
@@ -60,17 +63,22 @@ function checkWhole(value, what, low, high) {
     if (!Number.isInteger(value) || value < low || value > high) fail(`${what} must be a whole number from ${low} to ${high}.`);
 }
 
-function checkPorts({requires, optional}) {
+function checkPorts({requires, optional, abiMinor}) {
     if (!requires) fail("An extension requires at least one port.");
-    if (requires & ~abi.OSC_KNOWN_PORTS) fail("The plugin requires unknown ports."); // Unknown optional ones are left out.
+    if (requires & ~knownPorts(abiMinor)) fail("The plugin requires unknown ports."); // Unknown optional ones are left out.
     if (requires & optional) fail(`${namesOf(ports, requires & optional).join(", ")}: a port is either required or optional.`);
+    const all = (requires | optional) & knownPorts(abiMinor);
+    if (all & ports.recorder && all & (ports.record | ports.log | ports.capture | ports.single | ports.generator | ports.range))
+        fail("Recorder needs a live DMM input without actions.");
     // A required port needs its base for certain, an optional one may share its fate.
-    for (const mask of [requires, requires | optional])
+    for (const mask of [requires, all])
         for (const name of unsupported(mask)) fail(`The port "${name}" needs "${bases[name]}"${mask === requires ? ' in "requires"' : ""}.`);
 }
 
 // The rules for what a plugin says about itself, for plugin.json and for a finished package alike.
 function checkManifest(m) {
+    if (isStream(m) && !isScope(m)) fail(`ABI ${versionName(StreamMinor)} is for a Scope plugin: scope_ch1 or scope_ch2.`);
+    if (isStream(m) && m.features & features.ticks) fail(`ABI ${versionName(StreamMinor)} has no feature "ticks".`);
     checkText(m.id, "id", width("OscPackageHeader", "id"), identifier);
     checkText(m.name, "name", width("OscPackageHeader", "name"));
     checkText(m.unit, "unit", width("OscPackageHeader", "unit"));
@@ -79,7 +87,7 @@ function checkManifest(m) {
     if (needs02(m) && m.abiMinor < 2) fail("This source requires ABI 0.2.");
     if (isExtension(m)) checkPorts(m);
     if (m.features && !(isScope(m) && m.abiMinor > 1) && !(isContinuity(m) && m.features === abi.OSC_METER_INDICATOR))
-        fail("Only a Scope plugin of ABI 0.2 can have Scope features.");
+        fail("Only a Scope plugin of ABI 0.2 or 0.4 can have Scope features.");
     if (m.params.length > settingsOf(m)) fail(`There are ${m.params.length} settings. The limit is ${settingsOf(m)}.`);
     for (const [i, p] of m.params.entries()) {
         checkText(p.label, `The label of setting ${i + 1}`, width("OscPackageParam", "label"));
@@ -99,7 +107,7 @@ export function manifestOf(json) {
     for (const key of Object.keys(json)) if (!known.includes(key)) fail(`plugin.json: "${key}" is not a known key. Known: ${known.join(", ")}.`);
     if (json.params !== undefined && !Array.isArray(json.params)) fail("plugin.json: params must be a list.");
     if (json.abi !== undefined && !Minors.some(minor => versionName(minor) === json.abi)) fail(`plugin.json: abi must be ${listed(Minors.map(m => `"${versionName(m)}"`), "or")}.`);
-    const extension = json.abi === undefined ? "requires" in json || "optional" in json : json.abi === versionName(ExtensionMinor);
+    const extension = json.abi === undefined ? "requires" in json || "optional" in json : extensionVersion(Number(json.abi.slice(2)));
     if (extension) return extensionOf(json);
     for (const key of ["requires", "optional"]) if (key in json) fail(`plugin.json: "${key}" needs "abi": "${versionName(ExtensionMinor)}".`);
     if (!Object.hasOwn(sources, json.source)) fail(`plugin.json: source must be one of ${Object.keys(sources).join(", ")}.`);
@@ -128,10 +136,14 @@ function portsOf(json, key) {
 function extensionOf(json) {
     for (const key of ["unit", "decimals"]) if (key in json) fail(`plugin.json: an extension gives units and decimals with its readouts. Remove ${key}.`);
     if ("features" in json) fail('plugin.json: an extension names its ports in "requires" and "optional". Remove features.');
+    const requires = portsOf(json, "requires"), optional = portsOf(json, "optional");
+    const modern = (requires | optional) & ~abi.OSC_LEGACY_PORTS;
+    const abiMinor = json.abi ? Number(json.abi.slice(2)) : modern ? 5 : ExtensionMinor;
+    if (modern && abiMinor === ExtensionMinor) fail('These ports require "abi": "0.5".');
     const name = json.source ?? "scope_ch1";
     if (!Object.hasOwn(channels, name)) fail(`plugin.json: the source of an extension must be ${listed(Object.keys(channels), "or")}.`);
     const manifest = {
-        id: json.id, name: json.name, ...channels[name], abiMinor: ExtensionMinor, features: 0, requires: portsOf(json, "requires"), optional: portsOf(json, "optional"),
+        id: json.id, name: json.name, ...channels[name], abiMinor, features: 0, requires, optional,
         revision: json.revision ?? 1, unit: "-", decimals: 0, params: (json.params ?? []).map(settingOf),
     };
     checkManifest(manifest);
@@ -187,7 +199,7 @@ export function unpack(bytes) {
     if (h.abi_major !== abi.OSC_ABI_MAJOR || !Minors.includes(h.abi_minor))
         fail(`The package is for ABI ${h.abi_major}.${h.abi_minor}. This SDK knows ${listed(Minors.map(versionName), "and")}.`);
     const extension = h.kind === abi.OSC_KIND_EXTENSION;
-    if (!sourceName(h.kind, h.source) || extension !== (h.abi_minor === ExtensionMinor)) fail(`Kind ${h.kind} with source ${h.source} is unknown in ABI ${versionName(h.abi_minor)}.`);
+    if (!sourceName(h.kind, h.source) || extension !== extensionVersion(h.abi_minor)) fail(`Kind ${h.kind} with source ${h.source} is unknown in ABI ${versionName(h.abi_minor)}.`);
     checkWhole(h.param_count, "param_count", 0, settingsOf({kind: h.kind, abiMinor: h.abi_minor}));
     checkWhole(h.wasm_bytes, "wasm_bytes", 1, abi.OSC_MAX_WASM_BYTES);
     const code = abi.OSC_PACKAGE_HEADER_BYTES + h.param_count * abi.OSC_PACKAGE_PARAM_BYTES;

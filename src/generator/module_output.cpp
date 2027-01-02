@@ -21,11 +21,14 @@ struct Wire {
     std::atomic<uint8_t> head{0}, tail{0};
 };
 Wire wire;
+#if !defined(OPENOSC_LITE)
 // The Arbitrary waveform's banks (ArbitraryBanks): 2 x 510 bytes in SRAM4 (.generator, the DAC tables'
 // section on the ZT703S, otherwise unused on this board), outside the DTCM that holds the stack.
 alignas(32) uint16_t tables[2][ModuleArbitraryLimits::MaximumPoints] __attribute__((section(".generator")));
 static_assert(sizeof tables == 2 * sizeof(ArbitraryBanks::Table), "One bank a table of the board's limits");
+#endif
 constexpr uint32_t BaudRate = 9600;
+constexpr uint32_t BootMs = 200; // Allow the module to start listening before the first frame (#572).
 constexpr unsigned Priority = 7; // Below the capture DMA (5) and USB (4): a byte has ~1 ms.
 constexpr uint32_t Errors = USART_ISR_ORE | USART_ISR_FE | USART_ISR_NE | USART_ISR_PE;
 void interrupt() {
@@ -58,7 +61,11 @@ void interrupt() {
 }
 } // namespace
 
+#if defined(OPENOSC_LITE)
+ModuleOutput::ModuleOutput(PeripheralResources &) {}
+#else
 ModuleOutput::ModuleOutput(PeripheralResources &) : banks_(tables) {}
+#endif
 bool ModuleOutput::start() {
     if (running_) return true;
     __HAL_RCC_GPIOC_CLK_ENABLE();
@@ -106,18 +113,22 @@ void ModuleOutput::failed(uint32_t now) {
 }
 bool ModuleOutput::frame(const Settings &settings, bool on, ModuleWave::Frame &frame) const {
     if (!on && reference_) return ModuleWave::build(referenceSettings(), true, frame);
+#if !defined(OPENOSC_LITE)
     if (on && settings.arbitrary())
         return ModuleWave::buildArbitrary(banks_.samples(), banks_.points(), settings.arbitrarySamplesPerSecond, frame);
+#endif
     return ModuleWave::build(settings, on, frame);
 }
 bool ModuleOutput::submit(bool on) {
     ModuleWave::Frame frame;
-    if (!this->frame(settings_, on, frame) || !start()) return false;
+    if (!this->frame(settings_, on, frame) || (power_ == Power::Ready && !start())) return false;
+    if (power_ != Power::Ready) link_.reset(); // Cold start: only the latest request should go on the wire.
     if (on) link_.submit(frame); else link_.submitOff(frame);
     return true;
 }
 bool ModuleOutput::configure(const Settings &settings) {
     if (!ModuleCapabilities::accepts(settings)) return false;
+#if !defined(OPENOSC_LITE)
     if (settings.arbitrary() && !banks_.loaded()) {
         // Selected with no waveform (after a reset): kept as asked, off until one is committed. Not
         // while the output is on: what plays stays.
@@ -125,6 +136,7 @@ bool ModuleOutput::configure(const Settings &settings) {
         settings_ = settings; plan_ = {};
         return true;
     }
+#endif
     ModuleWave::Frame frame;
     if (!this->frame(settings, true, frame)) return false;
     const auto previous = settings_;
@@ -133,6 +145,7 @@ bool ModuleOutput::configure(const Settings &settings) {
     planned(frame);
     return true;
 }
+#if !defined(OPENOSC_LITE)
 ModuleOutput::Commit ModuleOutput::commitArbitrary(const void *owner, unsigned points, ArbitrarySource source, uint32_t selectRate) {
     ArbitraryBanks::Undo undo;
     if (!banks_.commit(owner, points, source, undo)) { banks_.abort(owner); return Commit::Refused; }
@@ -149,8 +162,11 @@ ModuleOutput::Commit ModuleOutput::commitArbitrary(const void *owner, unsigned p
     banks_.rollback(undo);
     return Commit::Refused;
 }
+#endif
 bool ModuleOutput::enable() {
+#if !defined(OPENOSC_LITE)
     if (settings_.arbitrary() && !banks_.loaded()) return false; // Nothing to play (after a reset).
+#endif
     // Already on or on its way; after a failure (NO ACK, stuck UART) ON is asked again.
     if (requested_ && (link_.busy() || applied_ == Applied::On)) return true;
     if (!request(true)) return false;
@@ -163,6 +179,11 @@ void ModuleOutput::disable() {
     requestOff();
 }
 void ModuleOutput::requestOff() {
+    if (!powered() && !reference_) {
+        link_.reset();
+        applied_ = Applied::Off;
+        return;
+    }
     // OFF is the intent even when the UART does not start: recovery sends OFF later, never ON again.
     if (!request(false)) { recovery_.reset(); failed(Board::milliseconds()); }
 }
@@ -171,8 +192,35 @@ void ModuleOutput::reference(bool allowed) {
     reference_ = allowed;
     if (!requested_) requestOff();
 }
+void ModuleOutput::powerDown() {
+    stop();
+    // Release TX and both pull-ups before cutting the rail, including after a failed UART start.
+    __HAL_RCC_GPIOC_CLK_ENABLE();
+    GPIO_InitTypeDef pins{};
+    pins.Pin = GPIO_PIN_10 | GPIO_PIN_11;
+    pins.Mode = GPIO_MODE_ANALOG;
+    pins.Pull = GPIO_NOPULL;
+    HAL_GPIO_Init(GPIOC, &pins);
+    link_.reset();
+    recovery_.reset();
+    portFailed_ = false;
+    applied_ = Applied::Off;
+    power_ = Power::Off;
+}
+void ModuleOutput::powerUp() {
+    poweredAt_ = Board::milliseconds();
+    power_ = Power::Starting;
+    applied_ = Applied::Unknown;
+    if (!link_.busy()) requestOff(); // Keeping the module warm requires a confirmed zero waveform.
+}
 void ModuleOutput::service() {
     const uint32_t now = Board::milliseconds();
+    if (power_ == Power::Off) return;
+    if (starting()) {
+        if (now - poweredAt_ < BootMs) return;
+        power_ = Power::Ready;
+        if (!start()) { link_.reset(); failed(now); return; }
+    }
     // The latest requested state again after a failure; a stopped UART starts anew for it.
     if (recovery_.due(now) && !submit(requested_)) failed(now);
     if (!running_) return;
@@ -212,6 +260,7 @@ bool ModuleOutput::suspendForClock() {
     return true;
 }
 bool ModuleOutput::retime(bool) {
+    if (power_ != Power::Ready) return true;
     if (!link_.busy() && applied_ != Applied::Unknown && !requested_ && !portFailed_) return true; // Off and idle: no UART needed.
     return start(); // The frame waiting goes on the new clock (service).
 }

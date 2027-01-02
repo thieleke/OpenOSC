@@ -214,7 +214,8 @@ void ApplicationController::applySettings(const Preferences &chosen, uint32_t no
     prefs_.idle = chosen.idle;
     prefs_.generatorStartup = chosen.generatorStartup; // The confirmed state is already followed.
     prefs_.generatorReference = chosen.generatorReference;
-    data_.referenceOutput(prefs_.generatorReference);
+    prefs_.generatorKeepPowered = chosen.generatorKeepPowered;
+    data_.generatorPolicy(prefs_.generatorReference, prefs_.generatorKeepPowered);
     prefs_.panReverse = chosen.panReverse; prefs_.holdTime = chosen.holdTime;
     prefs_.scopeAdjustmentPopups = chosen.scopeAdjustmentPopups;
     prefs_.meterAdjustmentPopups = chosen.meterAdjustmentPopups;
@@ -222,6 +223,10 @@ void ApplicationController::applySettings(const Preferences &chosen, uint32_t no
     prefs_.menuLeftStep = chosen.menuLeftStep;
     // Menu contrast (GitHub #44): the next menu draw takes it; the open Settings page is redrawn after this.
     prefs_.menuContrast = chosen.menuContrast; view_.menuContrast(prefs_.menuContrast);
+#if defined(OPENOSC_LITE)
+    prefs_.scope.appearance.scheme = chosen.scope.appearance.scheme;
+    view_.scopeAppearance(prefs_.scope.appearance);
+#endif
     // Language: every view is built again in it (as a theme change does); the open Settings page is
     // redrawn after this, the instrument screen when Settings closes. Saved with the rest (changed()).
     if (chosen.language != prefs_.language) {
@@ -233,7 +238,7 @@ void ApplicationController::applySettings(const Preferences &chosen, uint32_t no
     prefs_.clockIndicator = chosen.clockIndicator; // Shown or hidden on the next display pass.
     prefs_.meter.largeReading = chosen.meter.largeReading;
     prefs_.meterRememberFunction = chosen.meterRememberFunction;
-    prefs_.continuityFlash = chosen.continuityFlash; // The next DMM reading flashes or stops (data_display).
+    prefs_.setContinuityFlash(chosen.continuityFlash()); // The next DMM reading flashes or stops (data_display).
     // Swap CH1/CH2: relabelled at once, a held record included; no capture, option or readout changes.
     prefs_.swapChannels = chosen.swapChannels; view_.channelView(plot::ChannelView{prefs_.swapChannels != 0});
     prefs_.tooltipsHidden = chosen.tooltipsHidden; view_.tooltips(prefs_.tooltipsHidden); // A notice of a kind hidden goes now.

@@ -8,6 +8,7 @@
 #include "openosc/plugin/package.hpp"
 #include "openosc/plugin/profile.hpp"
 #include "openosc/plugin/runtime.hpp"
+#include "openosc/plugin/startup.hpp"
 #ifdef OPENOSC_GD32H737
 #include "runtime/workspace.hpp"
 #include "openosc/display/display.hpp"
@@ -41,8 +42,14 @@ static_assert(sizeof(Workspace) <= Display::Width * Display::Height * sizeof(uin
 #else
 alignas(32) __attribute__((section(".plugin_arena"))) BlockJob::Output output;
 #endif
-struct State {
+struct State final : scope::BackgroundReader {
+    scope::FrameLease captured;
+    void revoke() override {
+        if (captured.valid()) abandon(true, 0);
+    }
     Catalog catalog;
+    Startup startup;
+    bool starting = false;
     PackageFile file;
 #ifdef OPENOSC_GD32H737
     BlockJob job;
@@ -126,6 +133,7 @@ void State::wait(const char *reason) {
     ++revision;
 }
 void State::forgetResult() {
+    captured.release();
     if (extension) extension->cancelRecord();
     job.clear();
     settled = hasValue = ticked = false;
@@ -181,6 +189,10 @@ void State::open() {
 }
 void State::adopt() {
     const auto &package = file.package();
+    if (starting && !startup.matches(name, package.crc, package.wasmBytes)) {
+        lose("Startup plugin changed: enable it again");
+        return;
+    }
     if (again) {
         // Another module never takes the place of the one on show: a question about that one may be open.
         if (package.crc != crc || package.wasmBytes != wasmBytes) { lose("The file has changed: select it again"); return; }
@@ -225,10 +237,11 @@ void State::evaluate(DataAccess &data) {
     wait(finite ? "" : "No result for this reading");
 }
 void State::abandon(bool held, uint32_t now) {
-    const bool shown = job.pixels() != nullptr;
+    captured.release();
+    const bool shown = job.picture();
     job.abandon();
-    if (shown != (job.pixels() != nullptr)) ++revision;
-    if (held) return;
+    if (shown != job.picture()) ++revision;
+    if (held || job.streaming()) return;
     pausedAt = now; pause = RunRetryMs;
     wait("Press HOLD: the records change too fast");
 }
@@ -287,8 +300,8 @@ void State::serviceExtension(DataAccess &data, uint32_t now) {
     } else if (manifest.scope() && data.scopeEnabled()) scope(data, now);
     else if (job.running()) abandon(true, now);
 }
-// The record on show, a block a pass. The lease lasts for the copy alone: a running capture, a key or a
-// change of settings never waits for the module, and a record that goes ends the job.
+// Ordinary jobs release each copy immediately. Only a foreground stream retains a revocable
+// lease across steps. DataAccess reclaims it synchronously before a capture or clock change.
 void State::scope(DataAccess &data, uint32_t now) {
     const bool held = data.scopeHeld();
     if (!data.scopeEnabled()) {
@@ -297,17 +310,18 @@ void State::scope(DataAccess &data, uint32_t now) {
         return;
     }
     if (!job.running() && (actions || (!held && now - pausedAt < pause))) return; // The application acts on the last one first.
-    scope::FrameLease lease;
-    if (!data.acquireScope(lease, false)) {
+    auto &lease = captured;
+    if (!lease.valid() && !data.acquireScope(lease, false)) {
         if (job.running()) { abandon(held, now); return; }
-        if (!job.pixels() && !(has(OSC_FEATURE_TICKS) && *job.result().status)) wait(NoRecord);
+        if (!job.picture() && !(has(OSC_FEATURE_TICKS) && *job.result().status)) wait(NoRecord);
         tick(held, now);
         return;
     }
     const auto &m = lease.view().metadata();
     if (job.running() && !shows(m, job.input().sequence)) {
-        abandon(held, now);
-        if (!held) return;
+        // A held replacement can start in this same pass. Keep its lease until the copy.
+        if (!held) { abandon(false, now); return; }
+        job.abandon();
     }
     if (!job.running()) {
         if (settled && shows(m, record)) {
@@ -322,6 +336,7 @@ void State::scope(DataAccess &data, uint32_t now) {
         if (const char *reason = scopeInput(m, source, input)) {
             job.clear(); // The picture was of this channel.
             settle(m.sequence, reason);
+            lease.release();
             return;
         }
         recordMs = uint32_t(recordUs / 1000); // DataAccess counts from the same start as `now`.
@@ -344,15 +359,16 @@ void State::scope(DataAccess &data, uint32_t now) {
         return;
     }
     job.previous(previous);
-    lease.release();
+    if (!job.streaming()) lease.release();
     if (!job.input().step) keyed = false; // This call has it.
     switch (job.step(runtime())) {
     case BlockJob::Step::More: return;
     case BlockJob::Step::Failed: crash("stopped", job.error()); return;
     case BlockJob::Step::Done:
+        lease.release();
         settle(job.input().sequence, "");
         ended(false, now);
-        pausedAt = now; pause = RunGapMs;
+        pausedAt = now; pause = job.streaming() ? 0U : RunGapMs;
         if (rerun) refresh();
         return;
     }
@@ -389,6 +405,29 @@ void Session::init() {
     built = true;
     state().runtime().reset();
 }
+bool Session::boot(Filesystem &fs, bool skip) {
+    State &s = state();
+    s.fs = &fs;
+    if (!fs.mounted()) return false;
+    s.startup.load();
+    if (!*s.startup.name() || skip || fs.readOnly()) return false;
+    s.starting = true;
+    s.catalog.begin();
+    return true;
+}
+bool Session::starting() const { return state().starting; }
+const char *Session::startupName() const { return state().startup.name(); }
+bool Session::startsSelected() const {
+    const State &s = state();
+    return s.checked && s.startup.matches(s.name, s.crc, s.wasmBytes);
+}
+bool Session::setStartup(bool enabled) {
+    State &s = state();
+    if (!s.fs || !s.fs->mounted() || s.fs->readOnly() || reading() || s.armed) return false;
+    if (enabled && !s.active) return false;
+    ++s.revision;
+    return enabled ? s.startup.save(s.name, s.crc, s.wasmBytes) : s.startup.clear();
+}
 #ifdef OPENOSC_GD32H737
 void Session::attach(uint16_t *frame) {
     auto *workspace = new (frame) Workspace;
@@ -397,7 +436,7 @@ void Session::attach(uint16_t *frame) {
 }
 bool Session::release() {
     auto &s = state();
-    if (s.active || s.browsing || s.file.reading()) return false;
+    if (s.active || s.browsing || s.starting || s.file.reading()) return false;
     s.runtime().reset();
     s.job.bind(nullptr);
     interpreter = nullptr;
@@ -408,6 +447,7 @@ bool Session::release() {
 
 void Session::browse(Filesystem &fs) {
     State &s = state();
+    s.starting = false; // Opening the browser takes precedence over an unfinished startup.
     s.fs = &fs;
     s.browsing = true;
     s.file.close(); // One reading at a time. A stale file's comes after the list.
@@ -485,7 +525,7 @@ bool Session::enable() {
     }
     s.forgetResult();
     if (s.manifest.extension()) {
-        s.extension = &s.job.install(s.manifest.ports);
+        s.extension = &s.job.install(s.manifest.ports, s.manifest.abiMinor);
         s.extension->storeSize() = s.saved.size;
         std::memcpy(s.extension->store(), s.saved.bytes, s.saved.size);
     }
@@ -494,6 +534,7 @@ bool Session::enable() {
 }
 void Session::disable() {
     State &s = state();
+    if (s.starting) { s.starting = false; s.catalog.close(); }
     s.file.close();
     s.stop();
     s.error[0] = 0;
@@ -501,15 +542,29 @@ void Session::disable() {
 bool Session::active() const { return state().active; }
 void Session::service(DataAccess &data, uint32_t now) {
     State &s = state();
-    if (s.file.reading()) s.readFile();
+    if (s.file.reading()) {
+        s.readFile();
+        if (s.starting && !s.file.reading()) {
+            s.starting = false;
+            if (s.checked) enable();
+        }
+    }
     else if (s.catalog.reading()) {
         s.catalog.service();
         if (s.catalog.reading()) return;
-        if (*s.catalog.error()) s.refuse(s.catalog.error());
+        if (*s.catalog.error()) { s.starting = false; s.refuse(s.catalog.error()); }
+        else if (s.starting) {
+            // Only use a listed name. Never turn the contents of a settings file into a path.
+            const unsigned index = s.catalog.find(s.startup.name());
+            if (index < s.catalog.count()) select(index);
+            else s.refuse("Startup plugin not found");
+            if (!s.file.reading()) s.starting = false;
+        }
         ++s.revision;
     } else if (!s.active) {
         if (s.browsing && s.stale()) s.open();
-    } else if (s.extension) s.serviceExtension(data, now);
+    } else if (s.manifest.stream() && !s.job.streaming()) return;
+    else if (s.extension) s.serviceExtension(data, now);
     else if (!s.block()) s.evaluate(data);
     else if (s.manifest.scope()) s.scope(data, now);
     else s.table(now);
@@ -518,10 +573,24 @@ bool Session::working() const { return state().job.running() && !state().catalog
 
 const char *Session::error() const { return state().error; }
 const char *Session::status() const { return *state().waiting ? state().waiting : state().job.result().status; }
+void Session::meterPacket(DataAccess &data, uint32_t now) {
+    if (!built) return;
+    auto &s = state();
+    if (s.extension && s.extension->observing() && s.extension->observe(data, now, true)) ++s.revision;
+}
 uint32_t Session::revision() const { return state().revision; }
 bool Session::hasValue() const { return state().hasValue; }
 double Session::value() const { return state().value; }
 const uint8_t *Session::pixels() const { return state().job.pixels(); }
+void Session::stream(DataAccess &data, uint8_t *history) {
+    State &s = state();
+    if (history && (!s.active || !s.manifest.stream())) return;
+    if (!history && !s.job.streaming()) return;
+    data.attachStream(history ? &s : nullptr);
+    s.forgetResult();
+    s.job.stream(history);
+}
+StreamFrame Session::frame() const { return state().job.frame(); }
 uint32_t Session::record() const { return state().settled ? state().record : 0; }
 unsigned Session::readouts() const { return state().job.result().readoutCount; }
 const char *Session::readoutLabel(unsigned index) const { return index < readouts() ? state().job.result().readouts[index].label : ""; }

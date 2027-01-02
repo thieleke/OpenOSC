@@ -44,7 +44,8 @@ An [extension](PLUGIN_EXTENSIONS.md) with the `command` port can receive a messa
 `PLUG:EXEC "RESET"`. Supply 1 to 63 printable ASCII characters inside single or double quotes.
 Double the chosen delimiter to include it in the message. This queues a message for the plugin's next
 available event. Its meaning and the status reply depend on the extension. A full queue, missing port or
-armed session gives -221. The instrument requires a local key press to start a plugin and grant actions.
+armed session gives -221. Enabling a plugin, confirming [autostart](PLUGINS.md#start-a-plugin-at-power-on)
+and granting actions require a key press on the instrument. Each startup begins with actions disabled.
 
 In the Scope shortcut settings, `plugin` assigns the long press of F1–F4 to the active extension.
 MATH has an extra choice while the active plugin offers a curve. Read `DISP:CONT? MATH` for its current
@@ -166,11 +167,19 @@ Use `SYST:SET:KEYS? "display.battery_color"` to list the available colors.
 text. Use `"default"` to restore the current screen's color. The battery icon
 and low-battery warning retain their usual colors.
 
-**Settings → Device → Power → Generator → 1 kHz reference** controls the automatic probe compensation signal
-while the scope is active and the manual generator output is off. The default is enabled, including
-for settings saved before this option was added. The instrument saves the choice during a normal
-shutdown or restart. Set `SYST:SET "generator.reference_output",OFF` to disable it. `OUTP ON` still
-drives the waveform selected in the generator.
+Under **Settings → Device → Power → Generator**, **1 kHz reference** drives the probe
+compensation signal while Scope is active and the manual output is off. It defaults to
+**On** on the ZT703S and **Off** on the ZT706S. These defaults also apply when a saved
+file omits the setting. Use `SYST:SET "generator.reference_output",ON` to enable it.
+`OUTP ON` takes priority. With the reference enabled, `OUTP OFF` returns to the
+reference in Scope.
+
+On the ZT706S, **Keep module powered** defaults to **Off**. With both outputs off,
+the instrument removes power from the external generator module.
+`SYST:SET "generator.keep_powered",ON` keeps it powered across output and mode
+changes. Each cold start can briefly produce the module's own 1 kHz square wave
+of about 5 V. See [ZT706S generator power](GENERATOR_SWEEP_BURST.md#zt706s-generator-power).
+Both settings are saved on a normal shutdown or restart.
 
 Changing `display.language` is available from the measurement screen or
 Settings. It returns `-221` while an instrument panel such as Channel is open.
@@ -285,6 +294,8 @@ continues to report the stored value until you save the new one.
 
 | Query | Result |
 | --- | --- |
+| `SYST:CAL:FACT:FORM?` | `policy,format` for the factory calibration read at boot. The default policy is `AUTO`. It recognizes `LONG`, `COMPACT`, `MKR` and `EXTENDED` (354 bytes). `AMBIGUOUS` uses the long layout. `INVALID` means the record failed validation. |
+| `SYST:CAL:FACT?` | `valid,crc,gain1,gain2,scale1,scale2`. The CRC is the decimal value of **ID CRC** in Recovery. Each gain is the stored word in hundredths (0 if unset). Each scale flag is 1 when the channel has a usable factory scale. |
 | `SYST:CAL:GAIN? <ch>,<V/div>` | `gain,enabled` for channel 1 or 2. The stored factor is 1 for an unmeasured range. When `enabled` is 1, the profile applies to both channels and all ranges. **Use factory gain** sets it to 0 and keeps the stored factors. |
 | `SYST:CAL:ZERO?` | `HARD` for hardware zero, `SOFT` for software zero or `FACT` for factory zero. Hardware zero takes precedence when both user profiles are enabled. |
 
@@ -433,8 +444,13 @@ trigger holdoff with `TRIG:HOLD?`.
 
 `CHAN<n>:UNIT VOLT|AMP` sets the probe type of a channel, as **Type** in the channel menu does.
 `CHAN<n>:UNIT?` reads `VOLT` or `AMP`. For `AMP`, `CHAN<n>:PROB` takes the current probe ratios
-in amperes per volt: `10` (100 mV/A), `100` (10 mV/A) and `1000` (1 mV/A). A ratio that is not
-a preset of the new type changes to that type's first preset.
+in amperes per volt: `10` (100 mV/A), `100` (10 mV/A) and `1000` (1 mV/A).
+
+Each channel saves its voltage probe ratio and current clamp sensitivity separately.
+Switching back restores the last value for that type. For example, switching a 1:1 probe
+to `AMP`, choosing 10 mV/A and returning to `VOLT` restores 1:1. The next switch to
+`AMP` restores 10 mV/A. When the channel has no saved value for the new type, it keeps
+the active ratio if it matches a preset or uses the first preset (1:1 or 100 mV/A).
 
 On a channel set to `AMP`, the channel's values are in amperes: `CHAN<n>:SCAL`, `RANG` and
 `OFFS`, the trigger levels of that source, the `DEC:` thresholds and hysteresis of its lines and

@@ -6,16 +6,25 @@
 
 namespace openosc {
 namespace {
-constexpr unsigned OffsetBytes = 336, LongDataBytes = 344, MkrDataBytes = 340;
+constexpr unsigned OffsetBytes = 336, MkrDataBytes = 340;
+constexpr unsigned LongDataBytes = CalibrationData::RecordBytes - 2;
+constexpr unsigned ExtendedDataBytes = CalibrationData::ExtendedRecordBytes - 2;
 bool plausibleGain(uint16_t word) { return word >= 100 && word <= 199; }
 // Every offset word a compare the interpolator takes (interpolateCompare: <= 9999).
 bool plausibleNodes(const uint8_t *bytes) {
     for (unsigned i = 0; i < OffsetBytes; i += 2) if (Binary::readLe(bytes + i, 2) > 9999) return false;
     return true;
 }
+float readFloat(const uint8_t *bytes) {
+    const uint32_t raw = Binary::readLe(bytes, 4);
+    float value;
+    std::memcpy(&value, &raw, sizeof value);
+    return value;
+}
 } // namespace
 bool CalibrationData::load(const uint8_t *bytes, size_t length, FactoryRecordPolicy policy) {
-    if (!bytes || length != RecordBytes) return false;
+    if (!bytes || (length != RecordBytes && length != ExtendedRecordBytes)) return false;
+    // The older layouts are checked within RecordBytes, whatever the length: bytes past it decide nothing here.
     const bool longValid = Crc16::compute(bytes, LongDataBytes) == Binary::readLe(bytes + LongDataBytes, 2);
     bool tailZero = true;
     for (unsigned i = OffsetBytes + 2; i < RecordBytes; ++i) tailZero = tailZero && !bytes[i];
@@ -25,7 +34,8 @@ bool CalibrationData::load(const uint8_t *bytes, size_t length, FactoryRecordPol
     const uint16_t secondWord = Binary::readLe(bytes + OffsetBytes + 2, 2), mkrCrc = Binary::readLe(bytes + MkrDataBytes, 2);
     const bool mkrValid = Crc16::compute(bytes, MkrDataBytes) == mkrCrc;
     // What Auto takes as MKR: its CRC, both gains written and in the factory's band, every node a compare.
-    const bool mkrPlausible = mkrValid && plausibleGain(prefixWord) && plausibleGain(secondWord) && plausibleNodes(bytes);
+    const bool gainsWritten = plausibleGain(prefixWord) && plausibleGain(secondWord);
+    const bool mkrPlausible = mkrValid && gainsWritten && plausibleNodes(bytes);
     bool padding = true; // Zeros after the MKR CRC: then also long-valid with CRC 0 (the zero residue).
     for (unsigned i = MkrDataBytes + 2; i < RecordBytes; ++i) padding = padding && !bytes[i];
     CalibrationData candidate;
@@ -34,8 +44,11 @@ bool CalibrationData::load(const uint8_t *bytes, size_t length, FactoryRecordPol
         if (compactValid) candidate.format_ = plausibleGain(prefixWord) ? FactoryRecordFormat::Ambiguous : FactoryRecordFormat::Compact;
         else if (longValid) candidate.format_ = mkrPlausible && padding ? FactoryRecordFormat::Ambiguous : FactoryRecordFormat::Long;
         else if (mkrPlausible) candidate.format_ = FactoryRecordFormat::Mkr;
-        // Last: the offsets' CRC followed by other bytes (issue #84), only with every node a compare.
+        // The offsets' CRC followed by other bytes (issue #84), only with every node a compare.
         else if (prefixValid && plausibleNodes(bytes)) candidate.format_ = FactoryRecordFormat::Compact;
+        else if (length == ExtendedRecordBytes && gainsWritten && plausibleNodes(bytes) &&
+                 Crc16::compute(bytes, ExtendedDataBytes) == Binary::readLe(bytes + ExtendedDataBytes, 2))
+            candidate.format_ = FactoryRecordFormat::Extended;
         else return false;
         break;
     case FactoryRecordPolicy::Long:
@@ -62,14 +75,16 @@ bool CalibrationData::load(const uint8_t *bytes, size_t length, FactoryRecordPol
     } else if (candidate.format_ == FactoryRecordFormat::Mkr) {
         candidate.gains_[0] = prefixWord; candidate.gains_[1] = secondWord;
         candidate.crc_ = mkrCrc; // Its identity; no correction (0). Bytes past the CRC are not read.
-    } else { // Long and Ambiguous both use the long layout for the gain, correction, and identity.
+    } else { // Long, Ambiguous and Extended share the gains and the correction; Extended keeps its CRC further on.
         candidate.gains_[0] = prefixWord;
         candidate.gains_[1] = secondWord;
-        uint32_t raw = Binary::readLe(bytes + OffsetBytes + 4, 4);
-        std::memcpy(&candidate.correction_, &raw, sizeof raw);
+        candidate.correction_ = readFloat(bytes + OffsetBytes + 4);
         if (!std::isfinite(candidate.correction_))
             return false;
-        candidate.crc_ = Binary::readLe(bytes + LongDataBytes, 2);
+        const unsigned end = candidate.format_ == FactoryRecordFormat::Extended ? ExtendedDataBytes : LongDataBytes;
+        for (unsigned i = LongDataBytes; i < end; i += 4)
+            if (!std::isfinite(readFloat(bytes + i))) return false;
+        candidate.crc_ = Binary::readLe(bytes + end, 2);
     }
     candidate.valid_ = true;
     *this = candidate;
